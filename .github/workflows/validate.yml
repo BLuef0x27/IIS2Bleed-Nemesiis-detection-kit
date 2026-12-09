@@ -1,0 +1,105 @@
+name: validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  yaml:
+    name: YAML and Sigma syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install validators
+        run: pip install pyyaml==6.0.2 yamllint==1.35.1
+
+      - name: yamllint
+        run: |
+          yamllint -d '{extends: relaxed, rules: {line-length: disable}}' \
+            .github/workflows detections
+
+      - name: Parse every YAML document (yaml.safe_load_all)
+        run: |
+          python - <<'PY'
+          import pathlib, sys, yaml
+          failed = False
+          files = [p for p in pathlib.Path(".").rglob("*") if p.suffix in {".yml", ".yaml"} and ".git" not in p.parts]
+          for path in sorted(files):
+              try:
+                  docs = [d for d in yaml.safe_load_all(path.read_text()) if d is not None]
+                  print(f"ok   {path} ({len(docs)} document(s))")
+              except yaml.YAMLError as exc:
+                  failed = True
+                  print(f"FAIL {path}: {exc}")
+          sys.exit(1 if failed else 0)
+          PY
+
+      - name: Check Sigma rule required fields
+        run: |
+          python - <<'PY'
+          import sys, uuid, yaml
+          path = "detections/siem-edr/sigma-nemesiis-exploit.yml"
+          required = {"title", "id", "logsource", "detection", "level"}
+          failed = False
+          for doc in yaml.safe_load_all(open(path)):
+              missing = required - doc.keys()
+              if missing or "condition" not in doc["detection"]:
+                  failed = True
+                  print(f"FAIL {doc.get('title')}: missing {sorted(missing) or ['detection.condition']}")
+                  continue
+              uuid.UUID(doc["id"])
+              print(f"ok   {doc['title']}")
+          sys.exit(1 if failed else 0)
+          PY
+
+  tools:
+    name: IIS log-scanner tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Unit tests
+        run: python -I -m unittest discover -s tools/tests -v
+
+      - name: Scanner smoke test (self-contained synthetic log)
+        run: |
+          set -euo pipefail
+          printf '#Fields: date time c-ip cs-method cs-uri-stem cs-uri-query sc-status cs(User-Agent)\n' > /tmp/u_ex.log
+          printf '2026-12-09 10:00:00 10.0.0.9 GET /default.aspx id=42 200 Mozilla/5.0\n' >> /tmp/u_ex.log
+          printf '2026-12-09 10:00:02 45.9.9.9 GET /x/Windows/WinSxS/x86_netfx4-aspnet_webadmin_b/default.aspx - 200 -\n' >> /tmp/u_ex.log
+          python3 -I tools/iis_log_scan.py scan /tmp/u_ex.log > /tmp/hits.jsonl
+          test "$(grep -c winsxs_aspnet_webadmin /tmp/hits.jsonl)" = 1
+          test "$(grep -c '"severity":"info"' /tmp/hits.jsonl)" = 0
+          python3 -I tools/iis_log_scan.py summarize /tmp/hits.jsonl
+
+  dashboards:
+    name: Dashboards parse
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Parse Sentinel workbook and Splunk dashboard
+        run: |
+          python3 -I - <<'PY'
+          import json, sys
+          import xml.etree.ElementTree as ET
+          wb = json.load(open("dashboards/sentinel/nemesiis-detection-workbook.json"))
+          assert wb["version"] == "Notebook/1.0", "workbook version"
+          root = ET.parse("dashboards/splunk/nemesiis_detection_overview.xml").getroot()
+          assert root.tag == "form", "splunk root element"
+          print(f"ok   workbook items={len(wb['items'])}, splunk panels={len(root.findall('.//panel'))}")
+          sys.exit(0)
+          PY

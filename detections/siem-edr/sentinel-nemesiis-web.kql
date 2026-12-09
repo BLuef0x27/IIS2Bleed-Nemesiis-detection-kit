@@ -1,0 +1,24 @@
+// nemesiis-detection-kit - Microsoft Sentinel / Defender XDR (Advanced Hunting)
+// CVE-2026-142748 (NemesIIS) exploit artifacts in IIS web access logs.
+// Point at your web table (W3CIISLog, AppGatewayAccessLog, AZFWApplicationRule, or a
+// custom log). The curly-quote / line-separator / aspnet_webadmin markers are
+// high-confidence; the traversal markers are medium. Provenance: detections/CVE-2026-142748-IOCs.md.
+let lookback = 7d;
+W3CIISLog
+| where TimeGenerated > ago(lookback)
+| extend uri = strcat(tostring(csUriStem), "?", tostring(csUriQuery))
+| extend uri_l = tolower(uri)
+// High-confidence breakout / target markers (encoded or raw).
+| extend hit_breakout = uri_l has_any ("%e2%80%9c","%e2%80%9d","%e2%80%a8","%u201c","%u201d","%u2028","aspnet_webadmin")
+                      or uri matches regex @"[\x{201C}\x{201D}\x{2028}]"
+// Medium-confidence traversal gadgets.
+| extend hit_traversal = uri_l contains "/.../" or uri contains @"..?\" or uri contains @"\..\"
+// Cookieless token + smuggling.
+| extend hit_cookieless = uri matches regex @"(?i)/\((X|S|F|A|C|D)\([^)]*\)\)/(:|\.{3}|[^ ?]*(\.\.\?|\\\.\.))"
+// Padding past the 259-char IsSuspiciousPhysicalPath bypass, with traversal.
+| extend hit_longpath = strlen(uri) > 259 and (uri contains "/.../" or uri contains @"\..\")
+| where hit_breakout or hit_traversal or hit_cookieless or hit_longpath
+| extend Confidence = iff(hit_breakout, "high", iff(hit_cookieless or hit_longpath, "medium-high", "medium"))
+| project TimeGenerated, cIP, csMethod, csUriStem, csUriQuery, scStatus, csUserAgent,
+          Confidence, hit_breakout, hit_traversal, hit_cookieless, hit_longpath
+| order by Confidence asc, TimeGenerated desc

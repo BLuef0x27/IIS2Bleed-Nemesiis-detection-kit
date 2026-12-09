@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""
+nemesiis-detection-kit - IIS log scanner for CVE-2026-142748 (NemesIIS).
+
+Scans IIS W3C extended logs (or any text with URL-looking tokens) for the request-path
+artifacts of the NemesIIS ASP.NET RCE, and emits one JSON line per hit, tagged with the
+markers matched and a severity. Standard-library only; read-only; no network.
+
+Run it against YOUR OWN server logs for incident triage after the Dec 2026 patch:
+
+    python3 -I iis_log_scan.py scan C:\\inetpub\\logs\\LogFiles\\W3SVC1\\*.log
+    python3 -I iis_log_scan.py scan /var/log/iis/u_ex*.log > hits.jsonl
+    python3 -I iis_log_scan.py summarize hits.jsonl
+
+Markers and provenance: ../detections/CVE-2026-142748-IOCs.md.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import re
+import sys
+from collections import Counter
+from urllib.parse import unquote
+
+# Breakout characters (the VB.NET codegen injection): curly quotes + line separator.
+RAW_BREAKOUT_CHARS = "\u201c\u201d\u2028\uff02"
+ENCODED_BREAKOUT_RE = re.compile(r"%E2%80%(?:9C|9D|A8)|%u(?:201C|201D|2028)|%uFF02", re.I)
+TARGET_RE = re.compile(r"winsxs|aspnet_webadmin", re.I)
+THREEDOT_RE = re.compile(r"/\.{3,}(?:/|%|\\|$)")
+COOKIELESS_SMUGGLE_RE = re.compile(
+    r"/\((?:X|S|F|A|C|D)\([^)]*\)\)/(?::|\.{3}|[^ ?]*(?:\.\.\?|\\\.\.))", re.I)
+BACKSLASH_TRAVERSAL_RE = re.compile(r"\.\.\?\\|\\\.\.\\")
+COOKIELESS_TOKEN_RE = re.compile(r"/\((?:X|S|F|A|C|D)\([^)]*\)\)/", re.I)
+
+SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+
+
+def decode(uri: str) -> str:
+    """URL-decode %uXXXX escapes then standard %XX (UTF-8). Best-effort, never raises."""
+    def _u(m: "re.Match[str]") -> str:
+        try:
+            return chr(int(m.group(1), 16))
+        except ValueError:
+            return m.group(0)
+    text = re.sub(r"%u([0-9A-Fa-f]{4})", _u, uri)
+    try:
+        return unquote(text, errors="replace")
+    except Exception:
+        return text
+
+
+def classify(uri: str) -> tuple[list[str], str]:
+    """Return (markers, severity) for a request URI (raw, as logged)."""
+    raw = uri
+    dec = decode(uri)
+    both = raw + "\n" + dec
+    markers: list[str] = []
+
+    breakout = bool(ENCODED_BREAKOUT_RE.search(raw)) or any(c in dec for c in RAW_BREAKOUT_CHARS)
+    if breakout:
+        markers.append("unicode_quote_breakout")
+    if TARGET_RE.search(both):
+        markers.append("winsxs_aspnet_webadmin")
+    threedot = bool(THREEDOT_RE.search(dec)) or "/..." in dec
+    if threedot:
+        markers.append("three_dot_traversal")
+    cookieless = bool(COOKIELESS_SMUGGLE_RE.search(dec))
+    if cookieless:
+        markers.append("cookieless_smuggle")
+    backslash = bool(BACKSLASH_TRAVERSAL_RE.search(dec))
+    if backslash:
+        markers.append("backslash_traversal")
+    longpath = len(raw) > 259 and (threedot or backslash or bool(COOKIELESS_TOKEN_RE.search(dec)))
+    if longpath:
+        markers.append("long_path_bypass")
+
+    if not markers:
+        severity = "info"
+    elif breakout or "winsxs_aspnet_webadmin" in markers or (cookieless and threedot):
+        severity = "critical"
+    elif threedot or cookieless or backslash:
+        severity = "high"
+    else:
+        severity = "medium"
+    return markers, severity
+
+
+class W3CParser:
+    """Incremental IIS W3C extended-log parser; tracks the current #Fields header."""
+
+    def __init__(self) -> None:
+        self.fields: list[str] = []
+
+    def parse(self, line: str) -> dict | None:
+        line = line.rstrip("\r\n")
+        if not line:
+            return None
+        if line.startswith("#"):
+            if line[1:].lower().startswith("fields:"):
+                self.fields = line.split(":", 1)[1].split()
+            return None
+        parts = line.split(" ")
+        row: dict = {}
+        if self.fields and len(parts) >= len(self.fields):
+            row = dict(zip(self.fields, parts))
+        # Build the request URI from W3C fields when present, else recover a token.
+        stem = row.get("cs-uri-stem", "")
+        query = row.get("cs-uri-query", "")
+        if stem:
+            uri = stem if query in ("", "-") else f"{stem}?{query}"
+        else:
+            m = re.search(r"\s(/\S*)", line)
+            uri = m.group(1) if m else ""
+        if not uri:
+            return None
+        return {
+            "date": row.get("date", ""),
+            "time": row.get("time", ""),
+            "c_ip": row.get("c-ip", row.get("c-ip(x-forwarded-for)", "")),
+            "method": row.get("cs-method", ""),
+            "status": row.get("sc-status", ""),
+            "user_agent": row.get("cs(User-Agent)", ""),
+            "uri": uri,
+        }
+
+
+def clip(s: str, n: int = 2048) -> str:
+    return s if len(s) <= n else s[:n] + "...[truncated]"
+
+
+def scan(paths: list[str]) -> int:
+    files: list[str] = []
+    for p in paths:
+        files.extend(glob.glob(p)) if any(c in p for c in "*?[") else files.append(p)
+    hits = 0
+    for path in files:
+        parser = W3CParser()
+        stream = sys.stdin if path == "-" else open(path, encoding="utf-8", errors="replace")
+        try:
+            for n, line in enumerate(stream, 1):
+                row = parser.parse(line)
+                if row is None:
+                    continue
+                markers, severity = classify(row["uri"])
+                if not markers:
+                    continue
+                hits += 1
+                event = {
+                    "source_file": path,
+                    "line": n,
+                    "date": row["date"],
+                    "time": row["time"],
+                    "c_ip": row["c_ip"],
+                    "method": row["method"],
+                    "status": row["status"],
+                    "user_agent": clip(row["user_agent"], 256),
+                    "uri": clip(row["uri"]),
+                    "markers": markers,
+                    "severity": severity,
+                }
+                print(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
+        finally:
+            if stream is not sys.stdin:
+                stream.close()
+    print(f"# scanned {len(files)} file(s), {hits} hit(s)", file=sys.stderr)
+    return 0
+
+
+def summarize(path: str) -> int:
+    with open(path, encoding="utf-8") as fh:
+        events = [json.loads(ln) for ln in fh if ln.strip() and not ln.startswith("#")]
+    if not events:
+        print("no events")
+        return 0
+    sev = Counter(e["severity"] for e in events)
+    markers = Counter(m for e in events for m in e["markers"])
+    srcs = Counter(e["c_ip"] for e in events)
+    print(f"events: {len(events)}")
+    print("by severity: " + ", ".join(f"{k}={sev[k]}" for k in sorted(sev, key=SEVERITY_RANK.get, reverse=True)))
+    print("by marker:")
+    for marker, n in markers.most_common():
+        print(f"  {marker:26} {n}")
+    print("top source IPs:")
+    for ip, n in srcs.most_common(10):
+        print(f"  {ip or '(unknown)':20} {n}")
+    worst = [e for e in events if e["severity"] in ("critical", "high")]
+    if worst:
+        print("critical/high hits:")
+        for e in worst[-25:]:
+            print(f"  {e['date']} {e['time']}  {e['severity']:8} {e['c_ip']:15} {','.join(e['markers'])}")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2 or argv[1] not in ("scan", "summarize"):
+        sys.stderr.write(__doc__ or "")
+        return 2
+    if argv[1] == "scan":
+        if len(argv) < 3:
+            sys.stderr.write("usage: iis_log_scan.py scan <logfile|glob|-> ...\n")
+            return 2
+        return scan(argv[2:])
+    return summarize(argv[2])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

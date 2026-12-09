@@ -1,0 +1,47 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "content": {
+        "json": "## nemesiis-detection-kit — CVE-2026-142748 (NemesIIS)\nDetection overview for the ASP.NET / IIS unauthenticated RCE. High-confidence markers (Unicode curly quotes / U+2028, `aspnet_webadmin`) alert on a single hit; traversal markers are medium. The w3wp.exe process panel is the TLS-proof post-exploitation backstop."
+      },
+      "name": "header"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "W3CIISLog | where TimeGenerated > ago(7d) | extend uri=strcat(tostring(csUriStem),'?',tostring(csUriQuery)) | extend uri_l=tolower(uri) | extend hit_breakout=uri_l has_any ('%e2%80%9c','%e2%80%9d','%e2%80%a8','%u201c','%u201d','%u2028','aspnet_webadmin') | extend hit_traversal=uri_l contains '/.../' or uri contains '\\\\..\\\\' | where hit_breakout or hit_traversal | summarize Requests=count(), Breakout=countif(hit_breakout) by cIP, bin(TimeGenerated,1h) | order by Breakout desc, Requests desc",
+        "size": 0,
+        "title": "NemesIIS exploit markers in IIS web logs",
+        "queryType": 0
+      },
+      "name": "web-markers"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "DeviceProcessEvents | where TimeGenerated > ago(7d) | where InitiatingProcessFileName =~ 'w3wp.exe' | where FileName in~ ('cmd.exe','powershell.exe','pwsh.exe','cscript.exe','wscript.exe','mshta.exe','net.exe','whoami.exe','certutil.exe','rundll32.exe') | project TimeGenerated, DeviceName, FileName, ProcessCommandLine, InitiatingProcessCommandLine | order by TimeGenerated desc",
+        "size": 0,
+        "title": "Post-exploitation: w3wp.exe spawning a shell/LOLBin",
+        "queryType": 0
+      },
+      "name": "process-chain"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "NemesIISScan_CL | where severity_s in ('critical','high') | project TimeGenerated, c_ip_s, uri_s, markers_s, severity_s | order by TimeGenerated desc",
+        "size": 0,
+        "title": "IIS log-scanner hits (iis_log_scan.py output)",
+        "queryType": 0
+      },
+      "name": "scanner"
+    }
+  ],
+  "styleSettings": {},
+  "fallbackResourceIds": []
+}

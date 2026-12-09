@@ -1,0 +1,14 @@
+``` nemesiis-detection-kit - Splunk, Sysmon process creation (CVE-2026-142748 / NemesIIS).
+    Post-exploitation backstop: the IIS worker w3wp.exe spawning a shell or LOLBin. Fires
+    even when the exploit request arrived over TLS. Needs Sysmon (EventCode=1) via the
+    Splunk Add-on for Sysmon, or map to your EDR's process-creation sourcetype. Save as a
+    scheduled search (cron */5 * * * *, trigger when results > 0). ```
+(source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" EventCode=1)
+    OR (sourcetype=sysmon EventCode=1)
+| eval parent=lower(ParentImage), child=lower(Image)
+| where like(parent,"%\\w3wp.exe")
+| where match(child,"\\\\(cmd|powershell|pwsh|cscript|wscript|mshta|net|net1|whoami|ipconfig|certutil|bitsadmin|reg|schtasks|rundll32|curl|nltest)\.exe$")
+| table _time, Computer, User, ParentImage, ParentCommandLine, Image, CommandLine
+| sort - _time
+``` Tuning: allow-list specific (Computer + CommandLine) pairs for apps that legitimately
+    shell out; never allow-list cmd.exe/powershell.exe broadly. ```

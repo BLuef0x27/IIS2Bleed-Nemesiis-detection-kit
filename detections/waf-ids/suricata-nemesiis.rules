@@ -1,0 +1,46 @@
+# =============================================================================
+# nemesiis-detection-kit - Suricata IDS/IPS rules for CVE-2026-142748 (NemesIIS)
+# SID range : 9003001 - 9003006 (local range; renumber if it collides)
+# Requires  : Suricata 6.0+ (sticky buffers http.uri / http.uri.raw)
+# Test      : suricata -T -S detections/waf-ids/suricata-nemesiis.rules -c /etc/suricata/suricata.yaml
+# To block instead of alert in IPS mode, change "alert" to "drop".
+#
+# CVE-2026-142748 is an unauthenticated RCE in ASP.NET on the .NET Framework (classic
+# System.Web, served by IIS). A single crafted GET whose URL *path* smuggles Unicode
+# quote/line-separator characters into server-side VB.NET codegen yields code execution.
+# These rules match the request-path artifacts of that exploit. Because HTTPS hides the
+# URI from a network sensor, pair them with the w3wp.exe process-chain detection
+# (detections/siem-edr) and TLS inspection. Indicator provenance: detections/CVE-2026-142748-IOCs.md.
+# =============================================================================
+
+# 9003001 - Unicode quote / line-separator breakout characters in the URL path (HIGH).
+# The exploit delimits injected code with left/right curly quotes (U+201C/U+201D) and the
+# U+2028 line separator. These appear percent-encoded (%E2%80%9C/%9D/%A8), as raw UTF-8
+# bytes, or as %u-escapes (%u201c/%u201d/%u2028). None occur in a legitimate URL path.
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"NEMESIIS CVE-2026-142748 Unicode quote/line-separator in URL path (code-injection breakout)"; flow:established,to_server; http.uri.raw; pcre:"/%(?:E2%80%(?:9C|9D|A8)|u(?:201c|201d|2028)|uff02)|\xe2\x80[\x9c\x9d\xa8]/i"; classtype:web-application-attack; reference:cve,2026-142748; sid:9003001; rev:1; metadata:created_at 2026_12_09, attack_target Web_Server, mitre_technique_id T1190;)
+
+# 9003002 - The WinSxS aspnet_webadmin target path requested over HTTP (HIGH).
+# The exploit points the rewritten path at a default .aspx under
+# C:\Windows\WinSxS\...aspnet_webadmin..._...\default.aspx. That path is never fetched by
+# a legitimate client.
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"NEMESIIS CVE-2026-142748 WinSxS aspnet_webadmin path in request"; flow:established,to_server; http.uri.raw; pcre:"/winsxs\/[^ ]*aspnet_webadmin/i"; classtype:web-application-attack; reference:cve,2026-142748; sid:9003002; rev:1; metadata:created_at 2026_12_09, attack_target Web_Server, mitre_technique_id T1190;)
+
+# 9003003 - Three-dot (or longer) traversal segment in the URL path (MEDIUM-HIGH).
+# LegacyNormalizePath collapses "..."/"...."/etc. to "..". A "/.../" path segment is the
+# legacy-path-traversal gadget and is rare in normal traffic.
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"NEMESIIS CVE-2026-142748 legacy three-dot traversal segment in URL path"; flow:established,to_server; http.uri.raw; content:"/..."; fast_pattern; pcre:"/\/\.{3,}(?:\/|%|\x5c|$)/"; classtype:web-application-attack; reference:cve,2026-142748; sid:9003003; rev:1; metadata:created_at 2026_12_09, attack_target Web_Server, mitre_technique_id T1190;)
+
+# 9003004 - Cookieless session token followed by traversal/colon smuggling (MEDIUM).
+# The first path segment carries a cookieless token "(X(...))" or "(S(...))". Alone it is
+# benign (normal cookieless ASP.NET sessions), so this rule requires it be followed by a
+# three-dot segment, a leading ":" smuggle, or a backslash/"..?" traversal.
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"NEMESIIS CVE-2026-142748 cookieless token with path/colon/backslash smuggling"; flow:established,to_server; http.uri.raw; pcre:"/\/\((?:X|S|F|A|C|D)\([^)]*\)\)\/(?::|\.{3}|[^ ?]*(?:\.\.\?|\x5c\.\.))/i"; classtype:web-application-attack; reference:cve,2026-142748; sid:9003004; rev:1; metadata:created_at 2026_12_09, attack_target Web_Server, mitre_technique_id T1190;)
+
+# 9003005 - Backslash traversal "\..\" or "..?\" sequence in the request URI (MEDIUM).
+# The query/path confusion gadget relies on a "..?" split followed by a run of "\..\".
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"NEMESIIS CVE-2026-142748 backslash traversal in request URI"; flow:established,to_server; http.uri.raw; pcre:"/\.\.\?(?:%5c|\x5c)|(?:%5c|\x5c)\.\.(?:%5c|\x5c)/i"; classtype:web-application-attack; reference:cve,2026-142748; sid:9003005; rev:1; metadata:created_at 2026_12_09, attack_target Web_Server, mitre_technique_id T1190;)
+
+# 9003006 - High-confidence combined NemesIIS exploit shape (CRITICAL).
+# Cookieless token AND a three-dot traversal AND (the WinSxS target OR a breakout quote).
+# Very low false-positive: this is the assembled exploit, not a single artifact.
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"NEMESIIS CVE-2026-142748 assembled exploit request (cookieless + three-dot + WinSxS/quote)"; flow:established,to_server; http.uri.raw; pcre:"/\/\((?:X|S|F|A|C|D)\(/i"; pcre:"/\/\.{3,}\//"; pcre:"/winsxs|%E2%80%(?:9C|9D|A8)|%u(?:201c|201d|2028)/i"; classtype:web-application-attack; reference:cve,2026-142748; sid:9003006; rev:1; metadata:created_at 2026_12_09, attack_target Web_Server, mitre_technique_id T1190;)

@@ -1,0 +1,18 @@
+// nemesiis-detection-kit - Microsoft Sentinel / Defender XDR (Advanced Hunting)
+// Post-exploitation: the IIS worker (w3wp.exe) spawning a shell or LOLBin. This fires
+// even when the NemesIIS request arrived over TLS and never hit a network sensor, so it
+// is the backstop for CVE-2026-142748 on servers you cannot TLS-inspect.
+let lookback = 7d;
+let lolbins = dynamic(["cmd.exe","powershell.exe","pwsh.exe","cscript.exe","wscript.exe",
+    "mshta.exe","net.exe","net1.exe","whoami.exe","ipconfig.exe","certutil.exe",
+    "bitsadmin.exe","reg.exe","schtasks.exe","rundll32.exe","curl.exe","nltest.exe"]);
+DeviceProcessEvents
+| where TimeGenerated > ago(lookback)
+| where InitiatingProcessFileName =~ "w3wp.exe"
+| where FileName in~ (lolbins)
+| project TimeGenerated, DeviceName, AccountName,
+          InitiatingProcessCommandLine, FileName, ProcessCommandLine,
+          InitiatingProcessAccountName
+| order by TimeGenerated desc
+// Tuning: allow-list specific (DeviceName + ProcessCommandLine) pairs for apps that
+// legitimately shell out; never allow-list cmd.exe/powershell.exe broadly.

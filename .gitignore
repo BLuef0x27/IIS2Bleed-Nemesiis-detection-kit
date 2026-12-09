@@ -1,0 +1,22 @@
+# Scanner output / local analysis
+*.jsonl
+hits.jsonl
+!/**/tests/**/*.jsonl
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/
+
+# Secrets / local env
+.env
+.env.*
+*.pem
+*.key

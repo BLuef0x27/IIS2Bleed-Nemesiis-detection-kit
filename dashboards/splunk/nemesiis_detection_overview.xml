@@ -1,0 +1,59 @@
+<form version="1.1" theme="dark">
+  <label>NemesIIS CVE-2026-142748 Detection Overview</label>
+  <description>
+    Detection overview for CVE-2026-142748 (NemesIIS), the unauthenticated ASP.NET/IIS RCE.
+    Set index/sourcetype tokens to match your estate. The web panels surface exploit markers
+    in IIS logs; the process panel is the TLS-proof post-exploitation backstop (w3wp.exe
+    spawning a shell); the scanner panel reads iis_log_scan.py output (sourcetype
+    nemesiis:iis-scan, see props.conf).
+  </description>
+
+  <row>
+    <panel>
+      <title>Exploit markers in IIS web logs (curly quotes, aspnet_webadmin, traversal)</title>
+      <table>
+        <search>
+          <query>index=iis
+| eval uri=cs_uri_stem."?".cs_uri_query
+| eval uri_l=lower(uri)
+| where match(uri_l,"(?i)%e2%80%(9c|9d|a8)|%u(201c|201d|2028)|aspnet_webadmin") OR match(uri,"/\.\.\./") OR match(uri,"\\\\\.\.\\\\")
+| stats count as requests values(cs_uri_stem) as sample_paths by c_ip
+| sort - requests</query>
+          <earliest>-7d</earliest>
+          <latest>now</latest>
+        </search>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>Post-exploitation: w3wp.exe spawning a shell or LOLBin (Sysmon)</title>
+      <table>
+        <search>
+          <query>(source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" EventCode=1) OR (sourcetype=sysmon EventCode=1)
+| where like(lower(ParentImage),"%\\w3wp.exe") AND match(lower(Image),"\\\\(cmd|powershell|pwsh|cscript|wscript|mshta|net|whoami|certutil|rundll32)\.exe$")
+| table _time Computer ParentImage Image CommandLine
+| sort - _time</query>
+          <earliest>-7d</earliest>
+          <latest>now</latest>
+        </search>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>IIS log-scanner hits (iis_log_scan.py, sourcetype nemesiis:iis-scan)</title>
+      <table>
+        <search>
+          <query>sourcetype=nemesiis:iis-scan severity IN ("critical","high")
+| table _time c_ip severity markers uri
+| sort - _time</query>
+          <earliest>-7d</earliest>
+          <latest>now</latest>
+        </search>
+      </table>
+    </panel>
+  </row>
+</form>

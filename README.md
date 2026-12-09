@@ -1,0 +1,111 @@
+# nemesiis-detection-kit
+
+[![validate](https://github.com/BLuef0x27/nemesiis-detection-kit/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/BLuef0x27/nemesiis-detection-kit/actions/workflows/validate.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+Detection, hunting and triage content for **CVE-2026-142748 ("NemesIIS")** — a **critical
+(CVSS 9.8) unauthenticated remote code execution** flaw in **ASP.NET on the .NET Framework**
+(classic `System.Web`, served by IIS). A single crafted GET whose URL path smuggles Unicode
+quote / line-separator characters into server-side VB.NET code generation yields code
+execution as the IIS worker process. Reported by Searchlight Cyber, patched in Microsoft's
+**2026-12-08** Patch Tuesday; public PoC and in-the-wild exploitation reported 2026-12-09.
+
+> **Patch first.** Install the December 2026 .NET Framework update (see
+> [`detections/CVE-2026-142748-IOCs.md`](detections/CVE-2026-142748-IOCs.md) for builds/KBs)
+> and restart. **Exchange and SharePoint share the vulnerable code path — patch them too.**
+> Everything here is supplementary: it finds exploitation and buys time; it does not replace
+> the patch.
+
+| Layer | What it catches | Files |
+|---|---|---|
+| **WAF / IDS** | The exploit's request-path artifacts: Unicode curly quotes / U+2028 breakout chars, the `WinSxS` `aspnet_webadmin` target, `/.../` three-dot traversal, cookieless-token smuggling, `\..\` traversal | `detections/waf-ids/` |
+| **SIEM / EDR** | Those URI markers in IIS logs, the **TLS-proof** `w3wp.exe → shell/LOLBin` post-exploitation chain, and the `.NET` path-traversal error in the app log | `detections/siem-edr/` |
+| **Host / DFIR** | Source-cited mechanics, request-marker table, affected products, fixed builds + per-OS KBs, patch verification, forensic artifacts | `detections/CVE-2026-142748-IOCs.md` |
+| **Tools** | `iis_log_scan.py` (stdlib IIS-log scanner, JSONL + summary, tested) and `check-patch.ps1` (read-only .NET build/KB check) | `tools/` |
+| **Dashboards** | Sentinel workbook + Splunk dashboard: web markers, process chain, scanner hits | `dashboards/` |
+
+> **Scope.** Defensive content. Deploy only on systems you own or are authorized to protect.
+> The WAF/IDS rules also fire on authorized vulnerability scans — allow-list your scanners.
+
+## Why these indicators are high-confidence
+
+The exploit breaks out of generated VB.NET by smuggling characters that never appear in a
+legitimate URL path: the **curly quotes U+201C/U+201D** and the **U+2028 line separator**
+(as `%E2%80%9C`/`%E2%80%9D`/`%E2%80%A8`, raw UTF-8, or `%u201c`-style), and it targets a
+fixed `WinSxS\...aspnet_webadmin...\default.aspx` path. Matching those is low-false-positive.
+The traversal gadgets (`/.../ `, cookieless-token smuggling, `\..\`) are medium-confidence
+and best combined. Microsoft's own Azure WAF rule `CVE2026142748` blocks the same character
+family — deploy it too. Every indicator is cited to its source in
+[`detections/CVE-2026-142748-IOCs.md`](detections/CVE-2026-142748-IOCs.md).
+
+Because HTTPS hides the URI from a network sensor, the **`w3wp.exe → shell/LOLBin`** EDR rule
+is the backstop that fires regardless of transport.
+
+## Quickstart
+
+**WAF / IDS**
+```sh
+# Suricata
+sudo cp detections/waf-ids/suricata-nemesiis.rules /var/lib/suricata/rules/
+sudo suricata -T -c /etc/suricata/suricata.yaml -S detections/waf-ids/suricata-nemesiis.rules
+# ModSecurity (OWASP CRS): Include detections/waf-ids/modsecurity-nemesiis.conf (ships blocking)
+```
+Also deploy Microsoft's Azure WAF rule `CVE2026142748` if you front IIS with Azure.
+
+**SIEM / EDR**
+```sh
+pip install sigma-cli
+sigma convert -t splunk -p sysmon detections/siem-edr/sigma-nemesiis-exploit.yml
+```
+Or paste the KQL into Sentinel Advanced Hunting and the SPL into Splunk (set your table /
+index names). The `w3wp.exe` process rule is the one to turn into an alert first.
+
+**Triage your logs**
+```sh
+python3 -I tools/iis_log_scan.py scan "C:\inetpub\logs\LogFiles\W3SVC1\*.log" > hits.jsonl
+python3 -I tools/iis_log_scan.py summarize hits.jsonl
+powershell -ExecutionPolicy Bypass -File tools/check-patch.ps1   # on each IIS host
+```
+
+## WAF test cases
+
+Each should return **403** with the ModSecurity rules active (replace the host). Use a lab
+target you own; these are the *markers*, not a working exploit.
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' "https://app.example.com/x/%E2%80%9Ctest%E2%80%9D/a.aspx"   # 990030
+curl -s -o /dev/null -w '%{http_code}\n' "https://app.example.com/a/Windows/WinSxS/x_aspnet_webadmin_/default.aspx"  # 990031
+curl -s -o /dev/null -w '%{http_code}\n' "https://app.example.com/.../.../a.aspx"                     # 990032
+curl -s -o /dev/null -w '%{http_code}\n' -A 'Mozilla/5.0' "https://app.example.com/"                  # control: NOT 403
+```
+
+## False-positive tuning
+
+| Rule | Benign trigger | Tuning |
+|---|---|---|
+| Suricata 9003001 / ModSec 990030 (quote breakout) | Essentially none — curly quotes/U+2028 in a URL path are not legitimate | Allow-list authorized scanners only |
+| Suricata 9003002 / ModSec 990031 (`aspnet_webadmin`) | None in normal traffic | — |
+| Suricata 9003003 / ModSec 990032 (`/.../`) | Rare odd clients | Keep; combine with 9003006 for highest confidence |
+| Cookieless-token rules (9003004 / 990034) | Normal cookieless sessions (token alone) | Already require a smuggling artifact after the token |
+| Sigma `w3wp.exe → shell` | Apps that legitimately shell out (health checks, admin consoles) | Allow-list exact (host + command line); never allow-list `cmd`/`powershell` broadly |
+| `iis_log_scan.py` | Authorized scanners in the logs | Filter by source IP in `summarize` output |
+
+## Validation
+
+CI (`.github/workflows/validate.yml`): yamllint + YAML/Sigma checks, the scanner unit tests
+plus a self-contained scan smoke test, and dashboard parsing. Run locally:
+```sh
+python3 -I -m unittest discover -s tools/tests -v
+sudo suricata -T -c /etc/suricata/suricata.yaml -S detections/waf-ids/suricata-nemesiis.rules
+```
+
+## Sources
+
+Microsoft MSRC, Searchlight Cyber (primary research), Microsoft Azure WAF guidance, Akamai,
+Picus, watchTowr — all linked in
+[`detections/CVE-2026-142748-IOCs.md`](detections/CVE-2026-142748-IOCs.md). This kit is
+independent defensive content and is not affiliated with or endorsed by Microsoft or the
+researchers.
+
+## License
+
+[Apache License 2.0](LICENSE).
