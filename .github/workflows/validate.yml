@@ -144,3 +144,30 @@ jobs:
 
           if ($fail) { Write-Host "::error::PowerShell parse error or analyzer Error-severity finding"; exit 1 }
           Write-Host "PowerShell lint passed (warnings, if any, are non-fatal)"
+
+  waf-ids:
+    name: WAF/IDS rule load tests (Suricata + ModSecurity)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Suricata -T (load each ruleset exclusively)
+        run: |
+          set -euo pipefail
+          for f in detections/waf-ids/suricata-*.rules; do
+            echo "== suricata -T $f =="
+            docker run --rm --entrypoint suricata -v "$PWD:/w:ro" jasonish/suricata:latest \
+              -T -S "/w/$f" -c /etc/suricata/suricata.yaml -l /tmp
+          done
+
+      - name: ModSecurity rule load test (Apache mod_security2, apache2ctl -t)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y apache2 libapache2-mod-security2
+          sudo a2enmod security2
+          # Base engine config, then our ruleset - Debian's security2.conf does
+          # "IncludeOptional /etc/modsecurity/*.conf", so both are loaded and parsed by -t.
+          sudo cp /etc/modsecurity/modsecurity.conf-recommended /etc/modsecurity/modsecurity.conf
+          sudo cp detections/waf-ids/modsecurity-nemesiis.conf /etc/modsecurity/nemesiis-kit.conf
+          sudo apache2ctl -t
