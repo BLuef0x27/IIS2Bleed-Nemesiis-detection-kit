@@ -103,3 +103,44 @@ jobs:
           print(f"ok   workbook items={len(wb['items'])}, splunk panels={len(root.findall('.//panel'))}")
           sys.exit(0)
           PY
+
+  powershell:
+    name: PowerShell lint (parse + PSScriptAnalyzer)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Parse scripts (AST) and run PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fail = $false
+
+          # 1. AST parse every .ps1 - fails on any syntax/parse error.
+          foreach ($s in Get-ChildItem -Path tools -Filter *.ps1 -Recurse) {
+            $tokens = $null; $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($s.FullName, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors) {
+              $fail = $true
+              Write-Host "PARSE FAIL  $($s.Name)"
+              $errors | ForEach-Object { Write-Host "  $($_.Message)" }
+            } else {
+              Write-Host "parse ok    $($s.Name)"
+            }
+          }
+
+          # 2. PSScriptAnalyzer - print Error+Warning, fail only on Error.
+          if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) {
+            Install-Module PSScriptAnalyzer -Force -Scope CurrentUser -Repository PSGallery
+          }
+          Import-Module PSScriptAnalyzer
+          $results = Invoke-ScriptAnalyzer -Path tools -Recurse -Severity Error, Warning
+          if ($results) {
+            $results | Format-Table Severity, RuleName, ScriptName, Line, Message -AutoSize | Out-String -Width 200 | Write-Host
+            if ($results | Where-Object { $_.Severity -eq 'Error' }) { $fail = $true }
+          } else {
+            Write-Host "PSScriptAnalyzer: no Error/Warning findings"
+          }
+
+          if ($fail) { Write-Host "::error::PowerShell parse error or analyzer Error-severity finding"; exit 1 }
+          Write-Host "PowerShell lint passed (warnings, if any, are non-fatal)"
