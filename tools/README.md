@@ -1,6 +1,8 @@
 # Tools
 
-Incident-response helpers for CVE-2026-142748 (NemesIIS). Both are read-only.
+Incident-response helpers for CVE-2026-142748 (NemesIIS) and CVE-2026-145705 (IIS2Bleed). All
+are read-only. The PowerShell scripts are statically reviewed and linted in CI (Windows
+runner) but not behaviourally executed there — dry-run them on a non-production host first.
 
 ## `iis_log_scan.py` — scan IIS logs for exploitation
 
@@ -77,3 +79,18 @@ Run it on IIS **and on Exchange / SharePoint** hosts. Full workflow:
 
 See [`../detections/CVE-2026-142748-IOCs.md`](../detections/CVE-2026-142748-IOCs.md) for the
 fixed builds, per-OS KBs, and the full marker provenance.
+
+## `check-iis2bleed-exposure.ps1` — CVE-2026-145705 exposure check
+
+PowerShell, read-only, **requires elevation**. Reports whether this host meets the IIS2Bleed
+preconditions: HTTP/2 / HTTP/3 enablement (registry), an **8.3 short name** on `web.config`,
+an explicit `<machineKey>`, `runAllManagedModulesForAllRequests`, and which fixing KBs are
+installed — then states whether the information-disclosure over-read and/or the full
+`machineKey → ViewState` RCE chain are reachable.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\check-iis2bleed-exposure.ps1
+```
+
+All IIS2Bleed facts are **derived from a third-party write-up** — verify against MSRC. See
+[`../detections/CVE-2026-145705-IOCs.md`](../detections/CVE-2026-145705-IOCs.md).

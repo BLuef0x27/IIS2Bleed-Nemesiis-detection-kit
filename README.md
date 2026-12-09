@@ -3,18 +3,28 @@
 [![validate](https://github.com/BLuef0x27/nemesiis-detection-kit/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/BLuef0x27/nemesiis-detection-kit/actions/workflows/validate.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-Detection, hunting and triage content for **CVE-2026-142748 ("NemesIIS")** — a **critical
-(CVSS 9.8) unauthenticated remote code execution** flaw in **ASP.NET on the .NET Framework**
-(classic `System.Web`, served by IIS). A single crafted GET whose URL path smuggles Unicode
-quote / line-separator characters into server-side VB.NET code generation yields code
-execution as the IIS worker process. Reported by Searchlight Cyber, patched in Microsoft's
-**2026-12-08** Patch Tuesday; public PoC and in-the-wild exploitation reported 2026-12-09.
+Detection, hunting and triage content for two December-2026 IIS/ASP.NET vulnerabilities:
 
-> **Patch first.** Install the December 2026 .NET Framework update (see
-> [`detections/CVE-2026-142748-IOCs.md`](detections/CVE-2026-142748-IOCs.md) for builds/KBs)
-> and restart. **Exchange and SharePoint share the vulnerable code path — patch them too.**
-> Everything here is supplementary: it finds exploitation and buys time; it does not replace
-> the patch.
+- **CVE-2026-142748 ("NemesIIS")** — a **critical (CVSS 9.8) unauthenticated RCE** in
+  **ASP.NET on the .NET Framework** (classic `System.Web`, served by IIS). A crafted GET whose
+  URL path smuggles Unicode quote / line-separator characters into server-side VB.NET code
+  generation yields code execution as the IIS worker process. Reported by Searchlight Cyber.
+- **CVE-2026-145705 ("IIS2Bleed")** — an **`http.sys` out-of-bounds read** (Microsoft:
+  info-disclosure, CVSS 7.5) reachable over **HTTP/2 / HTTP/3**, which leaks `web.config` and
+  thus the `machineKey`, enabling a **ViewState deserialization RCE** (Equixly: full-chain
+  CVSS 9.8). See [`detections/CVE-2026-145705-IOCs.md`](detections/CVE-2026-145705-IOCs.md).
+  Detections here are **derived from a third-party write-up** — verify against MSRC.
+
+Both patched in Microsoft's **2026-12-08** update; NemesIIS public PoC and in-the-wild
+exploitation reported 2026-12-09.
+
+> **Patch first.** Install the December 2026 updates (.NET Framework for NemesIIS, the OS
+> `http.sys` update for IIS2Bleed — builds/KBs in each `detections/CVE-*-IOCs.md`) and
+> restart. **Exchange and SharePoint share the NemesIIS code path — patch them too.** For
+> IIS2Bleed, **rotate the `machineKey`** if a leak can't be excluded. Everything here is
+> supplementary: it finds exploitation and buys time; it does not replace the patch.
+
+### CVE-2026-142748 (NemesIIS)
 
 | Layer | What it catches | Files |
 |---|---|---|
@@ -24,6 +34,15 @@ execution as the IIS worker process. Reported by Searchlight Cyber, patched in M
 | **Were we already hit?** | Retrospective compromise-assessment: a read-only (elevated) host-forensics sweep (`w3wp→vbc.exe`/shell, compile-cache assemblies + injected source, web shells, historical traversal errors) + a runbook; the log scanner flags marker hits by severity and notes 2xx for triage (status ≠ success) | `hunting/`, `tools/nemesiis_host_triage.ps1` |
 | **Tools** | `iis_log_scan.py` (stdlib IIS-log scanner, JSONL + summary, tested), `nemesiis_host_triage.ps1` (host sweep), `check-patch.ps1` (read-only .NET build/KB check) | `tools/` |
 | **Dashboards** | Sentinel workbook + Splunk dashboard: web markers, process chain, scanner hits | `dashboards/` |
+
+### CVE-2026-145705 (IIS2Bleed) — *derived from a third-party write-up; verify on MSRC*
+
+| Layer | What it catches | Files |
+|---|---|---|
+| **WAF / IDS** | Requests for the **8.3 short name of a `.config`** (`WEB~1.CON`) and the **anomalous unsatisfiable+open-ended `Range`** header (decrypted/proxy/HTTP-1.1 only — HTTP/2-3 to `http.sys` is encrypted) | `detections/waf-ids/suricata-iis2bleed.rules` |
+| **SIEM / EDR** | The IIS-log **404-on-short-name → 206** correlation (the primary log signal), the short-name config request, and the **`http.sys 0x3B` bugcheck** (failed attempts) | `detections/siem-edr/sigma-iis2bleed.yml`, `sentinel-iis2bleed.kql`, `splunk-iis2bleed.spl` |
+| **Host / DFIR** | Mechanics, dual severity, affected list + KBs, request chain, detection signals, mitigations | `detections/CVE-2026-145705-IOCs.md` |
+| **Exposure** | Read-only (elevated) check: HTTP/2-3 enabled? `web.config` 8.3 short name? explicit `<machineKey>`? `runAllManagedModulesForAllRequests`? fixing KBs? → is the RCE chain reachable | `tools/check-iis2bleed-exposure.ps1` |
 
 > **Scope.** Defensive content. Deploy only on systems you own or are authorized to protect.
 > The WAF/IDS rules also fire on authorized vulnerability scans — allow-list your scanners.

@@ -46,18 +46,18 @@ jobs:
       - name: Check Sigma rule required fields
         run: |
           python - <<'PY'
-          import sys, uuid, yaml
-          path = "detections/siem-edr/sigma-nemesiis-exploit.yml"
+          import glob, sys, uuid, yaml
           required = {"title", "id", "logsource", "detection", "level"}
           failed = False
-          for doc in yaml.safe_load_all(open(path)):
-              missing = required - doc.keys()
-              if missing or "condition" not in doc["detection"]:
-                  failed = True
-                  print(f"FAIL {doc.get('title')}: missing {sorted(missing) or ['detection.condition']}")
-                  continue
-              uuid.UUID(doc["id"])
-              print(f"ok   {doc['title']}")
+          for path in sorted(glob.glob("detections/**/sigma-*.yml", recursive=True)):
+              for doc in yaml.safe_load_all(open(path)):
+                  missing = required - doc.keys()
+                  if missing or "condition" not in doc["detection"]:
+                      failed = True
+                      print(f"FAIL {path} :: {doc.get('title')}: missing {sorted(missing) or ['detection.condition']}")
+                      continue
+                  uuid.UUID(doc["id"])
+                  print(f"ok   {doc['title']}")
           sys.exit(1 if failed else 0)
           PY
 

@@ -1,0 +1,67 @@
+# nemesiis-detection-kit - Sigma rules for CVE-2026-145705 ("IIS2Bleed").
+# DERIVED from Equixly's write-up (no official detections were published); verify on MSRC.
+# Two rules, one YAML document each. The 404-short-name -> 206 correlation needs stateful
+# logic and lives in the KQL / SPL (sentinel-iis2bleed.kql, splunk-iis2bleed.spl).
+title: IIS2Bleed CVE-2026-145705 Request for 8.3 Short Name of a .config File
+id: 4c9a1f70-2e83-4b16-9d5a-7f0c3a8e1b62
+status: experimental
+description: |
+  Detects a request for the 8.3 short name of a .config file (e.g. GET /WEB~1.CON), used by
+  the IIS2Bleed (CVE-2026-145705) chain to pull web.config into the http.sys file cache so a
+  subsequent HTTP/2 byte-range over-read can leak it (machineKey). Legitimate clients do not
+  request "<name>~<n>.con/.config" short names.
+references:
+  - https://github.com/BLuef0x27/nemesiis-detection-kit
+  - https://equixly.com/blog/2026/12/08/iis2bleed-cve-2026-145705-how-an-http-sys-crash-became-rce-on-iis/
+  - https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705
+author: nemesiis-detection-kit contributors
+date: 2026-12-09
+tags:
+  - attack.initial-access
+  - attack.t1190
+  - attack.collection
+logsource:
+  category: webserver
+detection:
+  selection:
+    cs-uri-stem|re: '~\d+\.con(fig)?($|[^a-zA-Z])'
+  condition: selection
+falsepositives:
+  - Rare: short-name access is not produced by normal clients; a backup/indexing tool reaching
+    a config file by its 8.3 name could match - confirm the client and correlate with 206 replies
+level: high
+---
+title: IIS2Bleed CVE-2026-145705 http.sys Bugcheck 0x3B (crash / failed attempt)
+id: a1d6b2e4-9c35-4f87-8b20-5e7a0c43f9d1
+status: experimental
+description: |
+  Detects a Windows bugcheck 0x0000003B (SYSTEM_SERVICE_EXCEPTION). Equixly reports that small
+  IIS2Bleed (CVE-2026-145705) ranges over-read uncommitted memory and bugcheck http.sys with
+  0x3B; repeated 0x3B crashes on an internet-facing IIS host can be failed exploitation
+  attempts. NOTE: the Event ID/provider here are DERIVED (Windows logs bugchecks as System
+  event 1001 from Microsoft-Windows-WER-SystemErrorReporting); Microsoft published no event
+  data for this CVE. 0x3B has many unrelated causes - correlate with IIS logs and uptime.
+references:
+  - https://github.com/BLuef0x27/nemesiis-detection-kit
+  - https://equixly.com/blog/2026/12/08/iis2bleed-cve-2026-145705-how-an-http-sys-crash-became-rce-on-iis/
+author: nemesiis-detection-kit contributors
+date: 2026-12-09
+tags:
+  - attack.impact
+  - attack.t1499
+logsource:
+  product: windows
+  service: system
+detection:
+  selection:
+    Provider_Name: 'Microsoft-Windows-WER-SystemErrorReporting'
+    EventID: 1001
+  bugcheck_3b:
+    Data|contains:
+      - '0x0000003b'
+      - '0x000000000000003b'
+  condition: selection and bugcheck_3b
+falsepositives:
+  - 0x3B bugchecks from faulty drivers or unrelated kernel faults; correlate with Range-request
+    anomalies, 404-short-name->206 patterns, and whether the host is internet-facing
+level: medium

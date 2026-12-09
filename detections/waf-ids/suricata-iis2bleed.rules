@@ -1,0 +1,28 @@
+# =============================================================================
+# nemesiis-detection-kit - Suricata rules for CVE-2026-145705 ("IIS2Bleed")
+# SID range : 9004001 - 9004002 (local range; renumber if it collides)
+# Requires  : Suricata 6.0+ (7.x for HTTP/2 parsing)
+# Test      : suricata -T -S detections/waf-ids/suricata-iis2bleed.rules -c /etc/suricata/suricata.yaml
+#
+# IIS2Bleed is an http.sys out-of-bounds read in the HTTP/2 and HTTP/3 multipart byte-range
+# reply path. The leak of web.config (machineKey) enables a ViewState RCE. See
+# detections/CVE-2026-145705-IOCs.md. These signatures are DERIVED from Equixly's write-up
+# (no official IDS rules were published) and labelled accordingly.
+#
+# *** VISIBILITY ***  HTTP/2 and HTTP/3 to http.sys are TLS-encrypted, so a passive network
+# sensor usually CANNOT see the Range header or the URI. Deploy these where traffic is
+# decrypted (a TLS-terminating proxy / WAF), or for the HTTP/1.1 short-name probe. The
+# strongest practical detection is the IIS-log 404-short-name -> 206 correlation (see the
+# Sigma / KQL / SPL in detections/siem-edr).
+# =============================================================================
+
+# 9004001 - Request for an 8.3 short name of a .config file (HIGH).
+# The exploit reads web.config via its 8.3 short name, e.g. GET /WEB~1.CON. A client never
+# requests a "<name>~<n>.con/.config" short name; this is a strong, low-FP probe signal.
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"IIS2BLEED CVE-2026-145705 request for 8.3 short name of a .config file (web.config disclosure probe)"; flow:established,to_server; http.uri; pcre:"/~\d+\.con(?:fig)?(?:$|[^a-z])/i"; classtype:web-application-attack; reference:cve,2026-145705; reference:url,equixly.com/blog/2026/12/08/iis2bleed-cve-2026-145705-how-an-http-sys-crash-became-rce-on-iis/; sid:9004001; rev:1; metadata:created_at 2026_12_09, attack_target Web_Server, mitre_technique_id T1190;)
+
+# 9004002 - Anomalous multipart Range: unsatisfiable + open-ended (MEDIUM; decrypted traffic).
+# The trigger is "Range: bytes=<size>-,<N>-": a first open-ended range (starting at/after the
+# file size) followed by a second open-ended range. Multi-range requests with two open-ended
+# ranges are abnormal. Visible only where HTTP/2/3 is decrypted (or over HTTP/1.1).
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"IIS2BLEED CVE-2026-145705 anomalous multipart Range header (unsatisfiable + open-ended)"; flow:established,to_server; http.header; pcre:"/^Range:\s*bytes=\d+-\s*,\s*\d+-/mi"; classtype:web-application-attack; reference:cve,2026-145705; sid:9004002; rev:1; metadata:created_at 2026_12_09, attack_target Web_Server, mitre_technique_id T1190;)

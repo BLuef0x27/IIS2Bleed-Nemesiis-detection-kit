@@ -1,0 +1,16 @@
+``` nemesiis-detection-kit - Splunk, IIS web access logs. CVE-2026-145705 ("IIS2Bleed").
+    DERIVED from Equixly's write-up; verify on MSRC. The HTTP/2/3 Range header that triggers
+    the over-read is TLS-encrypted and is NOT in IIS logs; this keys on the observable chain -
+    caching web.config via its 8.3 short name (404), then a 206 partial read to the same
+    client. Set index/sourcetype to your IIS estate. Schedule cron */5, range -15m. ```
+index=iis (sourcetype=iis OR sourcetype=ms:iis:auto OR sourcetype=ms:iis:default) (status=404 OR sc_status=404 OR status=206 OR sc_status=206)
+| eval st=coalesce(sc_status, status)
+| eval uri=coalesce(cs_uri_stem, "")
+| eval is_short404=if(st=="404" AND match(uri,"(?i)~\d+\.(con|asp|txt|xml|dll)"),1,0)
+| eval is_206=if(st=="206",1,0)
+| bin _time span=10m
+| stats max(is_short404) as short404, max(is_206) as got206, values(eval(if(is_short404=1,uri,null()))) as short_names, dc(uri) as uris by c_ip, _time
+| where short404=1 AND got206=1
+| sort - _time
+``` Companion probe (short-name config request alone, high-confidence):
+    index=iis | where match(coalesce(cs_uri_stem,""),"(?i)~\d+\.con(fig)?") ```

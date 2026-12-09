@@ -1,0 +1,25 @@
+// nemesiis-detection-kit - Microsoft Sentinel / Log Analytics (W3CIISLog)
+// CVE-2026-145705 ("IIS2Bleed") - the 404-short-name -> 206 correlation in IIS access logs.
+// DERIVED from Equixly's write-up; verify on MSRC. NOTE: the HTTP/2/3 Range header that
+// triggers the over-read is TLS-encrypted and does NOT appear in IIS logs - this query keys
+// on the observable chain (cache web.config via its 8.3 short name, then a partial-content
+// read), which is the authors' primary log-based signal.
+// This is a Log Analytics table, so it filters on TimeGenerated (not Defender XDR's Timestamp).
+let win = 10m;
+let short404 =
+    W3CIISLog
+    | where TimeGenerated > ago(7d)
+    | where scStatus == 404 and csUriStem matches regex @"~\d+\.(con|asp|txt|xml|dll)"
+    | project t404 = TimeGenerated, cIP, shortName = csUriStem;
+let partial206 =
+    W3CIISLog
+    | where TimeGenerated > ago(7d)
+    | where scStatus == 206
+    | project t206 = TimeGenerated, cIP, file = csUriStem;
+short404
+| join kind=inner partial206 on cIP
+| where t206 between (t404 .. (t404 + win))
+| project cIP, shortName, t404, partialReadFile = file, t206
+| sort by t404 desc
+// Companion: surface any 8.3 short-name config request on its own (high-confidence probe).
+// W3CIISLog | where csUriStem matches regex @"~\d+\.con(fig)?" | project TimeGenerated, cIP, csUriStem, scStatus
