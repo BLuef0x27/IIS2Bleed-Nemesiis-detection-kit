@@ -27,11 +27,12 @@ Markers: `unicode_quote_breakout` (curly quotes / U+2028, encoded or raw — hig
 `..?\`), `long_path_bypass` (>259-char path + traversal). It decodes `%XX` and `%uXXXX`
 before matching. A normal cookieless session token on its own is **not** flagged.
 
-Each hit also carries `likely_successful: true` when the request returned **HTTP 2xx** — a
-marker hit that returned 2xx probably *succeeded*, which is the key signal when you are
-asking "were we already compromised?". `summarize` prints a banner if any such hit exists.
-For retrospective hunting, scan **all** retained logs, not just recent ones — see
-[`../hunting/COMPROMISE-ASSESSMENT.md`](../hunting/COMPROMISE-ASSESSMENT.md).
+Each hit carries `status_2xx: true` when the request returned **HTTP 2xx**, and `summarize`
+notes these. Use it only to **raise triage priority**, not to judge success: the injected
+code controls `HttpContext.Response`, so a 2xx does not confirm success and a non-2xx does not
+clear the host. Confirm *successful* exploitation on the host (`w3wp.exe → vbc.exe`, new
+compile-cache assemblies), not from the status. For retrospective hunting, scan **all**
+retained logs — see [`../hunting/COMPROMISE-ASSESSMENT.md`](../hunting/COMPROMISE-ASSESSMENT.md).
 
 Run the tests:
 
@@ -53,10 +54,15 @@ powershell -ExecutionPolicy Bypass -File .\check-patch.ps1
 
 ## `nemesiis_host_triage.ps1` — "were we already hit?" host sweep
 
-PowerShell, read-only. A retrospective compromise-assessment sweep for the artifacts that
-persist after a NemesIIS exploitation event: injected generated source in the ASP.NET
-compilation cache (the smoking gun), recently-written web shells in site roots, historical
-`.NET` traversal errors in the Application log, and past `w3wp.exe → shell` spawns in Sysmon.
+PowerShell, read-only, **requires elevation** (without it the event logs are unreadable and
+the sweep would falsely report "nothing found"). A retrospective sweep for the artifacts that
+persist after a NemesIIS exploitation event: `w3wp.exe → vbc.exe` compiles (status-independent
+proof) and `w3wp.exe → shell/LOLBin` from Sysmon **and** Security 4688; compiled
+`App_Web_*.dll`/`.compiled` assemblies written in the window (these persist even with
+`debug="false"`, unlike generated source); injected source inside an `#ExternalSource` line
+(only present when `debug="true"`); web shells across sites, applications **and** virtual
+directories (requiring an execution primitive *and* request input); and historical `.NET`
+traversal errors. It prints a per-check **coverage** summary so blind spots are explicit.
 Findings are leads for a human to verify, not proof.
 
 ```powershell

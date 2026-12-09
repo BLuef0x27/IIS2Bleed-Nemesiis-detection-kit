@@ -9,10 +9,13 @@ window opened before you were watching, and hunt the artifacts that *persist* af
 Run this on every IIS host, **and on Exchange and SharePoint servers** (they share the
 vulnerable code path). Everything here is read-only.
 
-## The strongest "already hit" signal
+## The first check: your own historical web logs
 
-A NemesIIS request that returned **HTTP 2xx succeeded**; one that returned 404/500 likely
-failed. So the first and best check is your own historical web logs:
+Any NemesIIS **marker hit against an unpatched host is a possible compromise** and warrants
+host forensics. Do **not** use the HTTP status to decide success: the injected code runs with
+access to `HttpContext.Current.Response` and can return any status it likes (published PoCs
+return 200 only because they call `Response.End`), so a **2xx does not confirm success and a
+404/500 does not clear the host**. Treat 2xx as a reason to raise priority, nothing more.
 
 ```sh
 # Scan ALL retained IIS logs, not just recent ones:
@@ -20,10 +23,11 @@ python3 -I tools/iis_log_scan.py scan "C:\inetpub\logs\LogFiles\W3SVC*\*.log" > 
 python3 -I tools/iis_log_scan.py summarize hits.jsonl
 ```
 
-The summary prints a banner if any hit returned 2xx (`likely_successful`). Treat every such
-hit as a **possible compromise** on that host and pivot to host forensics below. Note: if
-logs were rotated/trimmed inside the exposure window, absence of hits is **not** absence of
-compromise.
+The summary flags hits that returned 2xx (`status_2xx`) to help you triage, with that caveat.
+The status-independent confirmation of a *successful* exploit is on the host, not in the
+access log: `w3wp.exe` spawning `vbc.exe` (the VB compiler) around the request time, and new
+assemblies written to the ASP.NET compile cache — see Step 2. Note: if logs were
+rotated/trimmed inside the exposure window, absence of hits is **not** absence of compromise.
 
 ## Step 1 — historical log review (network/edge)
 
@@ -64,15 +68,18 @@ operator does next (none of these are NemesIIS-specific — they are standard po
 
 ## Step 4 — triage & escalate
 
-- **Any `aspnet_injected_source` finding, any `w3wp → shell`, or any marker hit with HTTP
-  2xx** → treat the host as compromised: isolate it, preserve the IIS logs / Temporary
+- **Confirmed-execution evidence** — `w3wp.exe → vbc.exe` or `w3wp.exe → shell/LOLBin`,
+  injected source in the compile cache, new assemblies written at exploit time, or a web
+  shell → treat the host as compromised: isolate it, preserve the IIS logs / Temporary
   ASP.NET Files / event logs, and run full IR. Patching a box that was already popped does
   not evict the attacker.
-- **Only attempt-level evidence** (404/500 marker hits, traversal errors, no host artifacts)
-  → likely scanned but not successfully exploited. Patch, keep the detections live, and
-  re-scan logs after a few days.
-- **Nothing found** → not a clean bill of health if logs were short. Patch, deploy the WAF/
-  IDS + EDR rules, and keep `iis_log_scan.py` in your log pipeline.
+- **Marker hits in the logs but no host artifact** → do **not** downgrade this on the basis
+  of a 404/500 status alone (the payload chooses the status). It means at minimum you were
+  targeted; on an unpatched host treat it as possible compromise, do the Step 2 host sweep
+  with admin rights, patch, keep detections live, and re-scan after a few days.
+- **Nothing found** → not a clean bill of health if logs were short, the host sweep ran
+  without admin rights, or ASP.NET debug was off (generated source is not retained). Patch,
+  deploy the WAF/IDS + EDR rules, and keep `iis_log_scan.py` in your log pipeline.
 
 ## Preserve before you remediate
 
