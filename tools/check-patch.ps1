@@ -17,6 +17,10 @@
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\check-patch.ps1
+
+.NOTES
+    Written and reviewed statically but NOT executed in CI (no Windows runner). Dry-run it on
+    a non-production host before trusting it in an incident.
 #>
 
 [CmdletBinding()]

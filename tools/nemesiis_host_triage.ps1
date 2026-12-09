@@ -33,6 +33,10 @@
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\nemesiis_host_triage.ps1 -Days 45 -JsonOut triage.json
+
+.NOTES
+    Read-only. Written and reviewed statically but NOT executed in CI (no Windows runner).
+    Dry-run it on a non-production IIS host before trusting it in a live investigation.
 #>
 
 [CmdletBinding()]
