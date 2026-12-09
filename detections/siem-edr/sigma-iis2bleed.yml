@@ -27,8 +27,7 @@ detection:
     cs-uri-stem|re: '~\d+\.con(fig)?($|[^a-zA-Z])'
   condition: selection
 falsepositives:
-  - Rare: short-name access is not produced by normal clients; a backup/indexing tool reaching
-    a config file by its 8.3 name could match - confirm the client and correlate with 206 replies
+  - Short-name access is not produced by normal clients; a backup, indexing or scanning tool reaching a config file by its 8.3 name could match - confirm the client and correlate with 206 replies
 level: high
 ---
 title: IIS2Bleed CVE-2026-145705 http.sys Bugcheck 0x3B (crash / failed attempt)
@@ -62,6 +61,5 @@ detection:
       - '0x000000000000003b'
   condition: selection and bugcheck_3b
 falsepositives:
-  - 0x3B bugchecks from faulty drivers or unrelated kernel faults; correlate with Range-request
-    anomalies, 404-short-name->206 patterns, and whether the host is internet-facing
+  - 0x3B bugchecks have many unrelated causes (faulty drivers, kernel faults); correlate with Range-request anomalies, 404-short-name->206 patterns, and whether the host is internet-facing
 level: medium
