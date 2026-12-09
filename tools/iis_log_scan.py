@@ -37,6 +37,12 @@ COOKIELESS_TOKEN_RE = re.compile(r"/\((?:X|S|F|A|C|D)\([^)]*\)\)/", re.I)
 SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
 
+def is_successful(status: str) -> bool:
+    """True if the HTTP status is 2xx - a marker hit that returned 2xx likely SUCCEEDED,
+    which is the signal that matters most for a 'were we already compromised?' review."""
+    return bool(re.match(r"2\d\d$", (status or "").strip()))
+
+
 def decode(uri: str) -> str:
     """URL-decode %uXXXX escapes then standard %XX (UTF-8). Best-effort, never raises."""
     def _u(m: "re.Match[str]") -> str:
@@ -159,6 +165,7 @@ def scan(paths: list[str]) -> int:
                     "uri": clip(row["uri"]),
                     "markers": markers,
                     "severity": severity,
+                    "likely_successful": is_successful(row["status"]),
                 }
                 print(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
         finally:
@@ -177,7 +184,10 @@ def summarize(path: str) -> int:
     sev = Counter(e["severity"] for e in events)
     markers = Counter(m for e in events for m in e["markers"])
     srcs = Counter(e["c_ip"] for e in events)
+    succeeded = [e for e in events if e.get("likely_successful")]
     print(f"events: {len(events)}")
+    if succeeded:
+        print(f"*** {len(succeeded)} LIKELY-SUCCESSFUL hit(s) (marker + HTTP 2xx) - investigate these hosts as possibly compromised ***")
     print("by severity: " + ", ".join(f"{k}={sev[k]}" for k in sorted(sev, key=SEVERITY_RANK.get, reverse=True)))
     print("by marker:")
     for marker, n in markers.most_common():

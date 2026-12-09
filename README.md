@@ -21,7 +21,8 @@ execution as the IIS worker process. Reported by Searchlight Cyber, patched in M
 | **WAF / IDS** | The exploit's request-path artifacts: Unicode curly quotes / U+2028 breakout chars, the `WinSxS` `aspnet_webadmin` target, `/.../` three-dot traversal, cookieless-token smuggling, `\..\` traversal | `detections/waf-ids/` |
 | **SIEM / EDR** | Those URI markers in IIS logs, the **TLS-proof** `w3wp.exe → shell/LOLBin` post-exploitation chain, and the `.NET` path-traversal error in the app log | `detections/siem-edr/` |
 | **Host / DFIR** | Source-cited mechanics, request-marker table, affected products, fixed builds + per-OS KBs, patch verification, forensic artifacts | `detections/CVE-2026-142748-IOCs.md` |
-| **Tools** | `iis_log_scan.py` (stdlib IIS-log scanner, JSONL + summary, tested) and `check-patch.ps1` (read-only .NET build/KB check) | `tools/` |
+| **Were we already hit?** | Retrospective compromise-assessment: a read-only host-forensics sweep (injected source in the ASP.NET compile cache, web shells, historical traversal errors, past `w3wp` child processes) + a runbook; the log scanner flags marker hits that returned HTTP 2xx (likely *successful*) | `hunting/`, `tools/nemesiis_host_triage.ps1` |
+| **Tools** | `iis_log_scan.py` (stdlib IIS-log scanner, JSONL + summary, tested), `nemesiis_host_triage.ps1` (host sweep), `check-patch.ps1` (read-only .NET build/KB check) | `tools/` |
 | **Dashboards** | Sentinel workbook + Splunk dashboard: web markers, process chain, scanner hits | `dashboards/` |
 
 > **Scope.** Defensive content. Deploy only on systems you own or are authorized to protect.
@@ -66,6 +67,25 @@ python3 -I tools/iis_log_scan.py scan "C:\inetpub\logs\LogFiles\W3SVC1\*.log" > 
 python3 -I tools/iis_log_scan.py summarize hits.jsonl
 powershell -ExecutionPolicy Bypass -File tools/check-patch.ps1   # on each IIS host
 ```
+
+## Were you already compromised?
+
+Exploitation and scanning often predate your detection. To check whether a host was hit
+*before* you patched, work through [`hunting/COMPROMISE-ASSESSMENT.md`](hunting/COMPROMISE-ASSESSMENT.md):
+
+```sh
+# 1. Scan ALL retained IIS logs; a marker hit that returned HTTP 2xx likely SUCCEEDED
+python3 -I tools/iis_log_scan.py scan "C:\inetpub\logs\LogFiles\W3SVC*\*.log" > hits.jsonl
+python3 -I tools/iis_log_scan.py summarize hits.jsonl     # prints a banner on likely-successful hits
+```
+```powershell
+# 2. Sweep each IIS/Exchange/SharePoint host for persistent artifacts (read-only)
+powershell -ExecutionPolicy Bypass -File tools\nemesiis_host_triage.ps1 -Days 45 -JsonOut triage.json
+```
+
+The host sweep's strongest finding is **injected generated source in the ASP.NET compile
+cache** (`Temporary ASP.NET Files`) — the on-disk smoking gun of a NemesIIS compile — plus
+recent web shells, historical `.NET` traversal errors, and past `w3wp.exe → shell` spawns.
 
 ## WAF test cases
 

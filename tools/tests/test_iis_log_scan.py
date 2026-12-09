@@ -68,6 +68,16 @@ class ClassifyTest(unittest.TestCase):
             self.assertIn(m, markers)
 
 
+class SuccessTest(unittest.TestCase):
+    def test_2xx_is_successful(self):
+        self.assertTrue(s.is_successful("200"))
+        self.assertTrue(s.is_successful(" 204 "))
+
+    def test_non_2xx_is_not_successful(self):
+        for st in ("404", "500", "302", "", "-", "20", "2000"):
+            self.assertFalse(s.is_successful(st), st)
+
+
 class ParserTest(unittest.TestCase):
     FIELDS = "#Fields: date time c-ip cs-method cs-uri-stem cs-uri-query sc-status cs(User-Agent)"
 
