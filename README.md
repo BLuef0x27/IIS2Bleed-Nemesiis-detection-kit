@@ -1,6 +1,6 @@
 # IIS2Bleed-Nemesiis-detection-kit
 
-[![validate](https://github.com/BLuef0x27/nemesiis-detection-kit/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/BLuef0x27/nemesiis-detection-kit/actions/workflows/validate.yml)
+[![validate](https://github.com/BLuef0x27/IIS2Bleed-Nemesiis-detection-kit/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/BLuef0x27/IIS2Bleed-Nemesiis-detection-kit/actions/workflows/validate.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 Detection, hunting and triage content for two December-2026 IIS/ASP.NET vulnerabilities:
