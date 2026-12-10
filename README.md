@@ -3,7 +3,7 @@
 [![validate](https://github.com/BLuef0x27/IIS2Bleed-Nemesiis-detection-kit/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/BLuef0x27/IIS2Bleed-Nemesiis-detection-kit/actions/workflows/validate.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-Detection, hunting and triage content for two December-2026 IIS/ASP.NET vulnerabilities:
+Detection, hunting and triage content for three December-2026 IIS/ASP.NET vulnerabilities:
 
 - **CVE-2026-142748 ("NemesIIS")** — a **critical (CVSS 9.8) unauthenticated RCE** in
   **ASP.NET on the .NET Framework** (classic `System.Web`, served by IIS). A crafted GET whose
@@ -14,9 +14,16 @@ Detection, hunting and triage content for two December-2026 IIS/ASP.NET vulnerab
   thus the `machineKey`, enabling a **ViewState deserialization RCE** (Equixly: full-chain
   CVSS 9.8). See [`detections/CVE-2026-145705-IOCs.md`](detections/CVE-2026-145705-IOCs.md).
   Detections here are **derived from a third-party write-up** — verify against MSRC.
+- **CVE-2026-105519** — a **critical unauthenticated IIS access-restriction bypass** (impact up
+  to RCE, application-dependent), patched by Microsoft **out-of-band on 2026-12-10** because it
+  is publicly disclosed and under active exploitation. See
+  [`detections/CVE-2026-105519-IOCs.md`](detections/CVE-2026-105519-IOCs.md). **Triage only —
+  Microsoft has published no request-level IOCs yet;** this module is patch/post-compromise
+  guidance plus the reused behavioral backstop.
 
-Both patched in Microsoft's **2026-12-08** update; NemesIIS public PoC and in-the-wild
-exploitation reported 2026-12-09.
+NemesIIS and IIS2Bleed were patched in Microsoft's **2026-12-08** update; NemesIIS public PoC and
+in-the-wild exploitation reported 2026-12-09. **CVE-2026-105519** was patched out-of-band on
+**2026-12-10** (already exploited).
 
 > **Patch first.** Install the December 2026 updates (.NET Framework for NemesIIS, the OS
 > `http.sys` update for IIS2Bleed — builds/KBs in each `detections/CVE-*-IOCs.md`) and
@@ -43,6 +50,14 @@ exploitation reported 2026-12-09.
 | **SIEM / EDR** | The IIS-log **404-on-short-name → 206** correlation (the primary log signal), the short-name config request, and the **`http.sys 0x3B` bugcheck** (failed attempts) | `detections/siem-edr/sigma-iis2bleed.yml`, `sentinel-iis2bleed.kql`, `splunk-iis2bleed.spl` |
 | **Host / DFIR** | Mechanics, dual severity, affected list + KBs, request chain, detection signals, mitigations | `detections/CVE-2026-145705-IOCs.md` |
 | **Exposure** | Read-only (elevated) check: HTTP/2-3 enabled? `web.config` 8.3 short name? explicit `<machineKey>`? `runAllManagedModulesForAllRequests`? fixing KBs? → is the RCE chain reachable | `tools/check-iis2bleed-exposure.ps1` |
+
+### CVE-2026-105519 (IIS access-restriction bypass) — *triage only; no public request IOCs yet*
+
+| Layer | What it catches | Files |
+|---|---|---|
+| **Host / DFIR** | MSRC-sourced class + affected KBs, the **`machineKey` exposure → rotation** post-compromise action, Microsoft Defender detection names, and the Azure Front Door interim-WAF note | `detections/CVE-2026-105519-IOCs.md` |
+| **Network / WAF-IDS** | **Nothing yet** — Microsoft published no URL markers or log signatures. The only vendor perimeter control is a custom **Azure Front Door** WAF rule (apps already behind AFD). A Suricata ruleset will be added **when** request-level detail is published, not before | *(pending)* |
+| **SIEM / EDR (behavioral)** | Reuses the NemesIIS **`w3wp.exe → shell / suspicious .NET assembly`** post-exploitation chain (provider-agnostic, TLS-proof) plus the Defender alert names | `detections/siem-edr/sentinel-nemesiis-process.kql`, `splunk-nemesiis-process.spl` |
 
 > **Scope.** Defensive content. Deploy only on systems you own or are authorized to protect.
 > The WAF/IDS rules also fire on authorized vulnerability scans — allow-list your scanners.
