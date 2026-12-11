@@ -1,7 +1,10 @@
 # nemesiis-detection-kit - Sigma rules for CVE-2026-145705 ("IIS2Bleed").
-# DERIVED from Equixly's write-up (no official detections were published); verify on MSRC.
-# Two rules, one YAML document each. The 404-short-name -> 206 correlation needs stateful
-# logic and lives in the KQL / SPL (sentinel-iis2bleed.kql, splunk-iis2bleed.spl).
+# Mechanism and the 404->206 log signal are corroborated by Elastic Security Labs + Orca
+# (2026-12-09); the exact event-log fields remain derived - verify on MSRC. The full
+# 404-short-name -> 206 correlation needs stateful logic and lives in the KQL / SPL
+# (sentinel-iis2bleed.kql, splunk-iis2bleed.spl). The win32-status refinement (a 206 carrying
+# sc-win32-status 998 / ERROR_NOACCESS) is a standalone high-fidelity event, so it fits a plain
+# Sigma rule - that is rule 3 below.
 title: IIS2Bleed CVE-2026-145705 Request for 8.3 Short Name of a .config File
 id: 4c9a1f70-2e83-4b16-9d5a-7f0c3a8e1b62
 status: experimental
@@ -63,3 +66,35 @@ detection:
 falsepositives:
   - 0x3B bugchecks have many unrelated causes (faulty drivers, kernel faults); correlate with Range-request anomalies, 404-short-name->206 patterns, and whether the host is internet-facing
 level: medium
+---
+title: IIS2Bleed CVE-2026-145705 Partial-Content Reply with ERROR_NOACCESS (sc-win32-status 998)
+id: 400eee67-cd0f-490c-bcc3-7fd1aadd0cad
+status: experimental
+description: |
+  Detects an IIS 206 (Partial Content) response carrying Win32 sub-status 998 (ERROR_NOACCESS).
+  Elastic Security Labs reports this field pair on the IIS2Bleed (CVE-2026-145705) HTTP.sys
+  byte-range over-read reply; a normal partial-content response carries sc-win32-status 0, so a
+  206 with 998 is abnormal and low false-positive on its own. Requires IIS to log sc-win32-status
+  (standard W3C field). Highest fidelity when correlated with a short-name 404 (sc-win32-status 0)
+  to the same client within ~30s - that stateful correlation is in sentinel-iis2bleed.kql /
+  splunk-iis2bleed.spl.
+references:
+  - https://github.com/BLuef0x27/nemesiis-detection-kit
+  - https://www.elastic.co/security-labs/threat-command/nemesiis-iis2bleed-detection
+  - https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705
+author: nemesiis-detection-kit contributors
+date: 2026-12-11
+tags:
+  - attack.initial-access
+  - attack.t1190
+  - attack.collection
+logsource:
+  category: webserver
+detection:
+  selection:
+    sc-status: 206
+    sc-win32-status: 998
+  condition: selection
+falsepositives:
+  - A 206 carrying ERROR_NOACCESS is abnormal; a range-heavy app that surfaces backend ACL errors could in theory match - correlate with short-name 404s (sc-win32-status 0) and whether the host is internet-facing
+level: high
