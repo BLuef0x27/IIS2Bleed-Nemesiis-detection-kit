@@ -11,13 +11,18 @@
 # These rules match the request-path artifacts of that exploit. Because HTTPS hides the
 # URI from a network sensor, pair them with the w3wp.exe process-chain detection
 # (detections/siem-edr) and TLS inspection. Indicator provenance: detections/CVE-2026-142748-IOCs.md.
+# VulnCheck independently published Snort/Suricata rules (sid 12705018/12705019) matching the
+# same request-path artifacts (Unicode quote/line-separator + long-path traversal), corroborating
+# these signatures: https://www.vulncheck.com/blog/cve-2026-142748-nemesiis
 # =============================================================================
 
 # 9003001 - Unicode quote / line-separator breakout characters in the URL path (HIGH).
 # The exploit delimits injected code with left/right curly quotes (U+201C/U+201D) and the
 # U+2028 line separator. These appear percent-encoded (%E2%80%9C/%9D/%A8), as raw UTF-8
-# bytes, or as %u-escapes (%u201c/%u201d/%u2028). None occur in a legitimate URL path.
-alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"NEMESIIS CVE-2026-142748 Unicode quote/line-separator in URL path (code-injection breakout)"; flow:established,to_server; http.uri.raw; pcre:"/%(?:E2%80%(?:9C|9D|A8)|u(?:201c|201d|2028)|uff02)|\xe2\x80[\x9c\x9d\xa8]/i"; classtype:web-application-attack; reference:cve,2026-142748; sid:9003001; rev:1; metadata:created_at 2026_12_09, attack_target Web_Server, mitre_technique_id T1190;)
+# bytes, or as %u-escapes (%u201c/%u201d/%u2028). The fullwidth quote U+FF02 (%EF%BC%82,
+# raw \xef\xbc\x82, %uff02) is a further confirmed variant (VulnCheck). None occur in a
+# legitimate URL path.
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"NEMESIIS CVE-2026-142748 Unicode quote/line-separator in URL path (code-injection breakout)"; flow:established,to_server; http.uri.raw; pcre:"/%(?:E2%80%(?:9C|9D|A8)|EF%BC%82|u(?:201c|201d|2028)|uff02)|\xe2\x80[\x9c\x9d\xa8]|\xef\xbc\x82/i"; classtype:web-application-attack; reference:cve,2026-142748; sid:9003001; rev:2; metadata:created_at 2026_12_09, attack_target Web_Server, mitre_technique_id T1190;)
 
 # 9003002 - The WinSxS aspnet_webadmin target path requested over HTTP (HIGH).
 # The exploit points the rewritten path at a default .aspx under

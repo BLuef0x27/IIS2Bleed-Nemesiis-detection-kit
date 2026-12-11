@@ -8,6 +8,10 @@ index=iis (sourcetype=iis OR sourcetype=ms:iis:auto OR sourcetype=ms:iis:default
 | eval uri=coalesce(cs_uri_stem, "")
 | eval is_short404=if(st=="404" AND match(uri,"(?i)~\d+\.(con|asp|txt|xml|dll)"),1,0)
 | eval is_206=if(st=="206",1,0)
+``` High-fidelity (Elastic): the staging 404 carries sc-win32-status 0 and the over-read 206
+    carries sc-win32-status 998 (ERROR_NOACCESS). If your estate logs it, tighten with:
+    | eval win32=coalesce(sc_win32_status, scWin32Status)
+    and require win32=0 on the 404 and win32=998 on the 206. ```
 | bin _time span=10m
 | stats max(is_short404) as short404, max(is_206) as got206, values(eval(if(is_short404=1,uri,null()))) as short_names, dc(uri) as uris by c_ip, _time
 | where short404=1 AND got206=1
