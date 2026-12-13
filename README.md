@@ -16,10 +16,13 @@ Detection, hunting and triage content for three December-2026 IIS/ASP.NET vulner
   Detections here are **derived from a third-party write-up** — verify against MSRC.
 - **CVE-2026-105519** — a **critical unauthenticated IIS access-restriction bypass** (impact up
   to RCE, application-dependent), patched by Microsoft **out-of-band on 2026-12-10** because it
-  is publicly disclosed and under active exploitation. See
+  is publicly disclosed and under active exploitation; **added to CISA KEV (federal deadline
+  2026-12-13)**. Secondary analyses (Orca, watchTowr) now attribute it to **improper resolution of
+  path equivalence (CWE-41)**, reachable on **ASP.NET Forms-auth endpoints with config-based access
+  rules** — verify against MSRC. See
   [`detections/CVE-2026-105519-IOCs.md`](detections/CVE-2026-105519-IOCs.md). **Triage only —
-  Microsoft has published no request-level IOCs yet;** this module is patch/post-compromise
-  guidance plus the reused behavioral backstop.
+  still no request-level IOCs published;** this module is patch/post-compromise guidance plus the
+  reused behavioral backstop.
 
 NemesIIS and IIS2Bleed were patched in Microsoft's **2026-12-08** update; NemesIIS public PoC and
 in-the-wild exploitation reported 2026-12-09. **CVE-2026-105519** was patched out-of-band on
@@ -55,7 +58,7 @@ in-the-wild exploitation reported 2026-12-09. **CVE-2026-105519** was patched ou
 
 | Layer | What it catches | Files |
 |---|---|---|
-| **Host / DFIR** | MSRC-sourced class + affected KBs, the **`machineKey` exposure → rotation** post-compromise action, Microsoft Defender detection names, and the Azure Front Door interim-WAF note | `detections/CVE-2026-105519-IOCs.md` |
+| **Host / DFIR** | MSRC guidance, now corroborated by Orca/watchTowr (**CWE-41 path equivalence**, Forms-auth precondition, CISA KEV, affected KBs), the **`machineKey` exposure → rotation** post-compromise action, Microsoft Defender detection names, and the Azure Front Door interim-WAF note | `detections/CVE-2026-105519-IOCs.md` |
 | **Network / WAF-IDS** | **Nothing yet** — Microsoft published no URL markers or log signatures. The only vendor perimeter control is a custom **Azure Front Door** WAF rule (apps already behind AFD). A Suricata ruleset will be added **when** request-level detail is published, not before | *(pending)* |
 | **SIEM / EDR (behavioral)** | Reuses the NemesIIS **`w3wp.exe → shell / suspicious .NET assembly`** post-exploitation chain (provider-agnostic, TLS-proof) plus the Defender alert names | `detections/siem-edr/sentinel-nemesiis-process.kql`, `splunk-nemesiis-process.spl` |
 
