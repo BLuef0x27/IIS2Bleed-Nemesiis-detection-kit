@@ -25,8 +25,9 @@ Detection, hunting and triage content for three December-2026 IIS/ASP.NET vulner
   reused behavioral backstop.
 
 NemesIIS and IIS2Bleed were patched in Microsoft's **2026-12-08** update; NemesIIS public PoC and
-in-the-wild exploitation reported 2026-12-09. **CVE-2026-105519** was patched out-of-band on
-**2026-12-10** (already exploited).
+in-the-wild exploitation reported 2026-12-09, **scaling to ~3,400 servers / ~3,000 orgs and, from
+2026-12-12, ransomware on unpatchable Server 2012 R2** (Huntress). **CVE-2026-105519** was patched
+out-of-band on **2026-12-10** (already exploited).
 
 > **Patch first.** Install the December 2026 updates (.NET Framework for NemesIIS, the OS
 > `http.sys` update for IIS2Bleed — builds/KBs in each `detections/CVE-*-IOCs.md`) and
