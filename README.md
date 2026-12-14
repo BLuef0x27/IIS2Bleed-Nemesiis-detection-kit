@@ -90,6 +90,8 @@ sudo suricata -T -c /etc/suricata/suricata.yaml -S detections/waf-ids/suricata-n
 # ModSecurity (OWASP CRS): Include detections/waf-ids/modsecurity-nemesiis.conf (ships blocking)
 ```
 Also deploy Microsoft's Azure WAF rule `CVE2026142748` if you front IIS with Azure.
+With CrowdSec, the [`crowdsecurity/vpatch-CVE-2026-142748`](https://app.crowdsec.net/hub/author/crowdsecurity/waf-rules/vpatch-CVE-2026-142748) rule, based on the same Microsoft rule, ships in the virtual patching collection:
+`cscli collections install crowdsecurity/appsec-virtual-patching`.
 
 **SIEM / EDR**
 ```sh
