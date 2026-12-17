@@ -1,0 +1,58 @@
+// =============================================================================
+// NemesIIS Kit - DCSync: directory-replication rights used by a non-DC principal
+// Platform : Microsoft Sentinel (Log Analytics) - on-prem AD via the Security
+//            Events / AMA data connector. Table: SecurityEvent (Event ID 4662).
+// ATT&CK   : T1003.006 (OS Credential Dumping: DCSync)
+// Purpose  : POST-EXPLOITATION / IDENTITY-ESCALATION hunt - NOT a CVE-2026-142748
+//            signature. CVE-2026-142748 gives code execution on a domain-joined
+//            IIS server (w3wp runs as a service account) and the ITW goal is
+//            ASP.NET machineKey + credential theft (see the IOC doc). The natural
+//            next hop is domain dominance: replicating secrets out of AD with
+//            DCSync. This surfaces a replication request (GetNCChanges) made with
+//            the directory-replication extended rights by a principal that is NOT
+//            a domain controller or a sanctioned sync account.
+// Precond  : Enable "Audit Directory Service Access" (success) on DCs and a SACL
+//            granting Everyone -> Control Access on the domain-head object, so
+//            4662 is generated. Without the SACL this event does not fire.
+// Tuning   : Legitimate replication comes from other DCs (computer accounts ending
+//            in `$`) and from directory-sync service accounts (Microsoft Entra
+//            Connect `MSOL_*` / `AAD_*` / `Sync_*`, some backup/AADDS agents).
+//            Add YOUR DCs and sync accounts to the allow-lists below before use -
+//            a hit by anything else is high-fidelity and warrants immediate IR.
+// =============================================================================
+let lookback = 7d;
+// DS-Replication-Get-Changes / -All / -In-Filtered-Set (MS-ADTS control access
+// rights). Presence of these ObjectType GUIDs on a 4662 = a replication request.
+let ReplicationRights = dynamic([
+    "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2",   // DS-Replication-Get-Changes
+    "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2",   // DS-Replication-Get-Changes-All
+    "89e95b76-444d-4c62-991a-0facbeda640c"    // DS-Replication-Get-Changes-In-Filtered-Set
+]);
+// >>> EDIT THESE for your environment <<<
+let KnownSyncAccounts = dynamic(["MSOL_", "AAD_", "Sync_", "SVC_ADCONNECT"]); // prefixes
+SecurityEvent
+| where TimeGenerated > ago(lookback)
+| where EventID == 4662
+// AccessMask 0x100 = Control Access (an extended-right operation).
+| where AccessMask == "0x100"
+| where Properties has_any (ReplicationRights)
+| extend Actor = coalesce(SubjectUserName, Account)
+// Drop DC computer accounts (end in `$`) and sanctioned sync service accounts.
+| where not(Actor endswith "$")
+| where not(Actor has_any (KnownSyncAccounts))
+| project
+    TimeGenerated,
+    DomainController = Computer,
+    Actor,
+    SubjectDomainName,
+    LogonId = SubjectLogonId,
+    AccessMask,
+    ObjectName,
+    Properties,
+    Activity
+| sort by TimeGenerated asc
+// Correlate with: a recent w3wp.exe -> shell/LOLBin chain and machineKey hunting
+// on the same IIS host (see sentinel-nemesiis-process.kql and the IOC doc). A DC
+// replication request within hours of IIS code execution is the escalation path.
+// Defender for Identity raises the same behaviour as the alert
+// "Suspected DCSync attack (replication of directory services)".

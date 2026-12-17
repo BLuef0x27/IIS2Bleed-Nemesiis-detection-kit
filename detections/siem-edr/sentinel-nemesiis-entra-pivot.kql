@@ -1,0 +1,47 @@
+// =============================================================================
+// NemesIIS Kit - Entra ID sign-in anomalies after an IIS-server compromise
+// Platform : Microsoft Sentinel. Tables: SigninLogs (+ AuditLogs for the sync
+//            account). Companion non-interactive/service sign-ins land in
+//            AADNonInteractiveUserSignInLogs / AADServicePrincipalSignInLogs.
+// ATT&CK   : T1078.004 (Valid Accounts: Cloud), T1550 (Use Alternate Auth
+//            Material), T1098 (Account Manipulation)
+// Purpose  : POST-EXPLOITATION / IDENTITY-PIVOT hunt - NOT a CVE-2026-142748
+//            signature. After RCE on a domain-joined IIS box and ASP.NET
+//            machineKey / secret theft, stolen or forged material is replayed
+//            against the cloud: interactive sign-ins sourced from the IIS
+//            server's own IP, and directory writes by a Microsoft Entra Connect
+//            sync account (if the compromised server runs or reaches Entra
+//            Connect). Both are things that host almost never does on its own.
+// Tuning   : Fill in IISServerIPs with the public/egress IPs of your IIS hosts
+//            and SyncAccountUPNs with your Entra Connect sync account(s). Leads,
+//            not alerts - correlate with a NemesIIS foothold on the same host.
+// =============================================================================
+let lookback = 7d;
+// >>> EDIT THESE for your environment <<<
+let IISServerIPs = dynamic(["203.0.113.10", "203.0.113.11"]);   // egress IPs of IIS hosts
+let SyncAccountUPNs = dynamic(["sync_server@contoso.onmicrosoft.com"]);
+// 1) Interactive user sign-ins coming FROM an IIS server's egress IP - a web
+//    server should serve requests, not originate interactive logons.
+let signin_from_iis =
+    SigninLogs
+    | where TimeGenerated > ago(lookback)
+    | where IPAddress in (IISServerIPs)
+    | where ResultType == 0                       // successful sign-in
+    | project TimeGenerated, Signal = "sign-in sourced from IIS server IP",
+              UserPrincipalName, IPAddress, AppDisplayName, ClientAppUsed,
+              ConditionalAccessStatus, RiskLevelDuringSignIn, Location;
+// 2) Directory changes performed by the Entra Connect sync account - normal sync
+//    writes attributes; role/credential/app changes by it are suspicious.
+let sync_account_writes =
+    AuditLogs
+    | where TimeGenerated > ago(lookback)
+    | extend Actor = tostring(InitiatedBy.user.userPrincipalName)
+    | where Actor in (SyncAccountUPNs)
+    | where Category in ("RoleManagement", "ApplicationManagement", "UserManagement")
+    | where Result == "success"
+    | project TimeGenerated, Signal = strcat("sync-account change: ", Category),
+              UserPrincipalName = Actor, IPAddress = "", AppDisplayName = OperationName,
+              ClientAppUsed = "", ConditionalAccessStatus = "",
+              RiskLevelDuringSignIn = "", Location = "";
+union signin_from_iis, sync_account_writes
+| sort by TimeGenerated asc
