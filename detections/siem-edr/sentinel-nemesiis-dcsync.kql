@@ -14,11 +14,19 @@
 // Precond  : Enable "Audit Directory Service Access" (success) on DCs and a SACL
 //            granting Everyone -> Control Access on the domain-head object, so
 //            4662 is generated. Without the SACL this event does not fire.
-// Tuning   : Legitimate replication comes from other DCs (computer accounts ending
-//            in `$`) and from directory-sync service accounts (Microsoft Entra
-//            Connect `MSOL_*` / `AAD_*` / `Sync_*`, some backup/AADDS agents).
-//            Add YOUR DCs and sync accounts to the allow-lists below before use -
-//            a hit by anything else is high-fidelity and warrants immediate IR.
+// Tuning   : Legitimate replication comes ONLY from the real domain controllers
+//            and from directory-sync service accounts (Microsoft Entra Connect
+//            `MSOL_*` / `AAD_*` / `Sync_*`, and gMSA sync identities like
+//            `pGMSA_*`). Allow-list YOUR DCs (KnownDCs) and sync accounts, then
+//            alert on anything else. Do NOT blanket-exclude every `$` account: a
+//            NON-DC *computer* account that replicates - e.g. a compromised IIS
+//            server `WEB01$` - is exactly the NemesIIS escalation, and is flagged
+//            here (NonDcComputerAccount) and sorted first.
+// Validated: against the "ARTEX vs Mizan Chain" SecurityEvent corpus - 2,340
+//            replication-GUID 4662 events, all AccessMask 0x100 with the GUID in
+//            Properties; the attack actor `svc_settle` (non-$) is caught, legit
+//            `dc01$` / `pGMSA_*` sync are excluded, and a `WEB01$` computer-account
+//            replication is surfaced rather than dropped.
 // =============================================================================
 let lookback = 7d;
 // DS-Replication-Get-Changes / -All / -In-Filtered-Set (MS-ADTS control access
@@ -29,7 +37,8 @@ let ReplicationRights = dynamic([
     "89e95b76-444d-4c62-991a-0facbeda640c"    // DS-Replication-Get-Changes-In-Filtered-Set
 ]);
 // >>> EDIT THESE for your environment <<<
-let KnownSyncAccounts = dynamic(["MSOL_", "AAD_", "Sync_", "SVC_ADCONNECT"]); // prefixes
+let KnownDCs = dynamic(["dc01$", "dc02$"]);                       // the real DC computer accounts
+let KnownSyncAccounts = dynamic(["MSOL_", "AAD_", "Sync_", "SVC_ADCONNECT", "pGMSA_"]); // substrings
 SecurityEvent
 | where TimeGenerated > ago(lookback)
 | where EventID == 4662
@@ -37,20 +46,23 @@ SecurityEvent
 | where AccessMask == "0x100"
 | where Properties has_any (ReplicationRights)
 | extend Actor = coalesce(SubjectUserName, Account)
-// Drop DC computer accounts (end in `$`) and sanctioned sync service accounts.
-| where not(Actor endswith "$")
+// Keep everything that is NOT a sanctioned replicator (a real DC or a sync account).
+| where Actor !in~ (KnownDCs)
 | where not(Actor has_any (KnownSyncAccounts))
+// A computer account ($) that is not a known DC should never replicate - highest signal.
+| extend NonDcComputerAccount = Actor endswith "$"
 | project
     TimeGenerated,
     DomainController = Computer,
     Actor,
+    NonDcComputerAccount,
     SubjectDomainName,
     LogonId = SubjectLogonId,
     AccessMask,
     ObjectName,
     Properties,
     Activity
-| sort by TimeGenerated asc
+| sort by NonDcComputerAccount desc, TimeGenerated asc
 // Correlate with: a recent w3wp.exe -> shell/LOLBin chain and machineKey hunting
 // on the same IIS host (see sentinel-nemesiis-process.kql and the IOC doc). A DC
 // replication request within hours of IIS code execution is the escalation path.
