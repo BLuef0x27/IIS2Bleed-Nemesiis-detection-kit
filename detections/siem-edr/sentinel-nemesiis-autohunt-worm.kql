@@ -1,0 +1,80 @@
+// nemesiis-detection-kit - Microsoft Sentinel / Defender XDR (Advanced Hunting)
+// Target: the self-propagating "NemesIIS Autohunt" worm (CVE-2026-142748 follow-on).
+// Two-source IOCs (researcher L33t33L/nemesiis-autohunt + Microsoft 2026-12-15 guidance);
+// see ../CVE-2026-142748-IOCs.md for provenance and the "✓ Microsoft-corroborated" tags.
+// Each block below is an independent hunt - paste the one you want. All are behavioral or
+// IOC-anchored on CONFIRMED (two-source) indicators; validate single-source items separately.
+//
+// MITRE: T1190 (entry), T1053.005 (tasks), T1105 (ingress tool transfer),
+//        T1562.001 (disable/modify Defender), T1071.001 (C2 over HTTP), T1021/T1210 (propagation).
+
+// ---------------------------------------------------------------------------------------
+// [1] Loader persistence: the worm's SYSTEM scheduled tasks (WinDefUpd / WinDefUpdBoot).
+//     Microsoft-confirmed names. Match the creation event, not just the name, so a renamed
+//     task still surfaces via its action path (the loader file names below).
+// ---------------------------------------------------------------------------------------
+let LoaderNames = dynamic(["iis.exe","iisadmin.exe.exe","iisadmin.exe","dllhost.exe",
+    "dll.exe","sihosts.exe"]);
+DeviceProcessEvents
+| where TimeGenerated > ago(14d)
+| where FileName in~ ("schtasks.exe","powershell.exe","pwsh.exe")
+| where ProcessCommandLine has_any ("WinDefUpd","WinDefUpdBoot")
+    or (ProcessCommandLine has_cs "Register-ScheduledTask" and ProcessCommandLine has_any (LoaderNames))
+| project TimeGenerated, DeviceName, AccountName, InitiatingProcessFileName,
+          FileName, ProcessCommandLine
+| order by TimeGenerated desc
+// Tuning: a *legitimate* MicrosoftEdgeUpdateTaskMachineCore exists on most hosts - do not
+// alert on that name alone; this query keys on WinDefUpd*/loader action paths instead.
+
+// ---------------------------------------------------------------------------------------
+// [2] Propagation out / ingress in: PowerShell or certutil pulling the loader from worm
+//     infrastructure (paths /sys/iis.exe, /sys/sihosts.exe, /iis.exe on ports 80/88).
+//     This is the "download and launch iis.exe on the next server" step (certutil fallback).
+// ---------------------------------------------------------------------------------------
+let WormHosts = dynamic(["jiancai008","zhzy999","trustx","tustx","vietnam852"]);
+let WormPaths = dynamic(["/sys/iis.exe","/sys/sihosts.exe","/iis.exe","/iispost.php",
+    "/post.php","/sys/dll.exe"]);
+union
+  (DeviceNetworkEvents
+   | where TimeGenerated > ago(7d)
+   | where RemoteUrl has_any (WormHosts) or RemoteUrl has_any (WormPaths)
+   | project TimeGenerated, DeviceName, Signal="network",
+             Actor=InitiatingProcessFileName, Detail=RemoteUrl,
+             Cmd=InitiatingProcessCommandLine),
+  (DeviceProcessEvents
+   | where TimeGenerated > ago(7d)
+   | where FileName in~ ("certutil.exe","powershell.exe","pwsh.exe","bitsadmin.exe","curl.exe")
+   | where ProcessCommandLine has_any (WormHosts) or ProcessCommandLine has_any (WormPaths)
+   | project TimeGenerated, DeviceName, Signal="process",
+             Actor=FileName, Detail=ProcessCommandLine, Cmd=InitiatingProcessCommandLine)
+| order by TimeGenerated desc
+// High fidelity: these hosts/paths are not benign. Any hit on a production web server is
+// an incident, not a lead. Confirm with [1] (tasks) and [3] (Defender tampering).
+
+// ---------------------------------------------------------------------------------------
+// [3] Defender tampering: the loader adds its install paths/processes to AV exclusions.
+//     Microsoft-confirmed behavior. Watch for exclusions covering the loader names or the
+//     ASP.NET temporary-compilation directory - neither should ever be excluded.
+// ---------------------------------------------------------------------------------------
+DeviceProcessEvents
+| where TimeGenerated > ago(14d)
+| where ProcessCommandLine has_any ("Add-MpPreference","Set-MpPreference")
+    and ProcessCommandLine has_any ("ExclusionPath","ExclusionProcess","ExclusionExtension")
+| where ProcessCommandLine has_any ("iis.exe","iisadmin","dllhost","sihosts",
+    "Temporary ASP.NET Files","\\Fonts\\","\\Public\\Music","sedf")
+| project TimeGenerated, DeviceName, AccountName, InitiatingProcessFileName, ProcessCommandLine
+| order by TimeGenerated desc
+
+// ---------------------------------------------------------------------------------------
+// [4] Inbound: the worm scanning/hitting YOUR IIS fleet with its own user agent (Sentinel).
+//     autohunt/1.0 is the worm's scan/exploit + hostname-report UA - it is never a real
+//     client, so any inbound hit means a worm node reached this server.
+// ---------------------------------------------------------------------------------------
+W3CIISLog
+| where TimeGenerated > ago(14d)
+| where csUserAgent has "autohunt/1.0"
+| summarize Requests=count(), Paths=make_set(csUriStem, 20), FirstSeen=min(TimeGenerated),
+            LastSeen=max(TimeGenerated) by cIP, sSiteName, csUserAgent
+| order by Requests desc
+// Pair with the request-marker hunts (sigma-nemesiis-exploit.yml / iis_log_scan.py): an
+// autohunt/1.0 source that also sent NemesIIS exploit-path markers is an active infection vector.
