@@ -171,6 +171,9 @@ Picus, watchTowr — all linked in
 independent defensive content and is not affiliated with or endorsed by Microsoft or the
 researchers.
 
+Independent reconstruction of CVE-2026-142748 from the .NET patch, with a request-building
+PoC and Sigma/Snort/Suricata rules: <https://ahmedmemon.io/posts/nemesiis-cve-2026-142748/>.
+
 ## License
 
 [Apache License 2.0](LICENSE).
