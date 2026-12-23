@@ -1,7 +1,11 @@
-"""Unit tests for the NemesIIS IIS-log scanner: classifier and W3C parser."""
+"""Unit tests for the IIS-log scanner (NemesIIS + IIS2Bleed): classifier, parser, correlation."""
 
+import io
+import json
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -109,6 +113,62 @@ class ParserTest(unittest.TestCase):
         markers, sev = s.classify(row["uri"])
         self.assertEqual(sev, "critical")
         self.assertIn("winsxs_aspnet_webadmin", markers)
+
+
+class IIS2BleedTest(unittest.TestCase):
+    FIELDS = ("#Fields: date time c-ip cs-method cs-uri-stem cs-uri-query "
+              "sc-status sc-win32-status cs(User-Agent)")
+
+    def test_shortname_config_probe_is_high(self):
+        markers, sev = s.classify("/WEB~1.config")
+        self.assertIn("iis2bleed_shortname_config", markers)
+        self.assertEqual(sev, "high")
+
+    def test_cve_attribution(self):
+        self.assertEqual(s.cves_for(["iis2bleed_shortname_config"]), ["CVE-2026-145705"])
+        self.assertEqual(s.cves_for(["winsxs_aspnet_webadmin"]), ["CVE-2026-142748"])
+        self.assertEqual(
+            s.cves_for(["winsxs_aspnet_webadmin", "iis2bleed_shortname_config"]),
+            ["CVE-2026-142748", "CVE-2026-145705"],
+        )
+
+    def test_benign_config_is_not_flagged(self):
+        markers, sev = s.classify("/web.config")  # full name, not the 8.3 short name
+        self.assertNotIn("iis2bleed_shortname_config", markers)
+
+    def test_parser_captures_win32(self):
+        p = s.W3CParser()
+        p.parse(self.FIELDS)
+        row = p.parse("2026-12-23 10:00:00 45.9.9.9 GET /WEB~1.config - 404 0 -")
+        self.assertEqual(row["win32"], "0")
+        self.assertEqual(row["status"], "404")
+
+    def _scan(self, lines):
+        tmp = tempfile.NamedTemporaryFile("w", suffix=".log", delete=False)
+        tmp.write("\n".join([self.FIELDS, *lines]) + "\n")
+        tmp.close()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            s.scan([tmp.name])
+        return [json.loads(l) for l in buf.getvalue().splitlines() if l.strip()]
+
+    def test_overread_chain_correlation(self):
+        events = self._scan([
+            "2026-12-23 10:00:00 45.9.9.9 GET /WEB~1.config - 404 0 -",   # staging short-name 404
+            "2026-12-23 10:00:01 45.9.9.9 GET /images/logo.png - 206 998 -",  # over-read 206
+        ])
+        chain = [e for e in events if "iis2bleed_overread_chain" in e.get("markers", [])]
+        self.assertEqual(len(chain), 1)
+        self.assertEqual(chain[0]["severity"], "critical")
+        self.assertEqual(chain[0]["cves"], ["CVE-2026-145705"])
+        self.assertEqual(chain[0]["c_ip"], "45.9.9.9")
+
+    def test_no_chain_without_both_halves(self):
+        events = self._scan([
+            "2026-12-23 10:00:00 45.9.9.9 GET /WEB~1.config - 404 0 -",   # short-name 404 only
+            "2026-12-23 10:00:02 10.0.0.9 GET /ok.aspx - 206 998 -",      # 206 from a DIFFERENT ip
+        ])
+        self.assertFalse(any("iis2bleed_overread_chain" in e.get("markers", []) for e in events))
 
 
 if __name__ == "__main__":

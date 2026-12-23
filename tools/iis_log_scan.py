@@ -1,10 +1,20 @@
 #!/usr/bin/env python3
 """
-nemesiis-detection-kit - IIS log scanner for CVE-2026-142748 (NemesIIS).
+nemesiis-detection-kit - IIS log scanner for NemesIIS (CVE-2026-142748) and
+IIS2Bleed (CVE-2026-145705).
 
-Scans IIS W3C extended logs (or any text with URL-looking tokens) for the request-path
-artifacts of the NemesIIS ASP.NET RCE, and emits one JSON line per hit, tagged with the
-markers matched and a severity. Standard-library only; read-only; no network.
+Scans IIS W3C extended logs (or any text with URL-looking tokens) and emits one JSON line
+per hit, tagged with the markers matched, the CVE(s) they map to, and a severity. It covers:
+  * CVE-2026-142748 (NemesIIS ASP.NET RCE) - the request-path artifacts (curly-quote codegen
+    breakout, WinSxS/aspnet_webadmin target, three-dot traversal, cookieless-token smuggling).
+  * CVE-2026-145705 (IIS2Bleed http.sys over-read) - the log-observable chain: an 8.3
+    short-name web.config probe (staging 404) and a 206 partial-read from the same client
+    (the triggering HTTP/2-3 Range header is TLS-encrypted and never reaches IIS logs).
+CVE-2026-105519 (IIS path-equivalence RCE) is deliberately NOT covered here: per
+../detections/CVE-2026-105519-IOCs.md no vendor has published request-level markers, and the
+kit does not ship fabricated ones - patch and the Defender behavioral hunt are the controls.
+
+Standard-library only; read-only; no network.
 
 Run it against YOUR OWN server logs for incident triage after the Dec 2026 patch:
 
@@ -21,13 +31,18 @@ import glob
 import json
 import re
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from urllib.parse import unquote
 
 # Breakout characters (the VB.NET codegen injection): curly quotes + line separator.
 RAW_BREAKOUT_CHARS = "\u201c\u201d\u2028\uff02"
 ENCODED_BREAKOUT_RE = re.compile(r"%E2%80%(?:9C|9D|A8)|%u(?:201C|201D|2028)|%uFF02", re.I)
 TARGET_RE = re.compile(r"winsxs|aspnet_webadmin", re.I)
+# CVE-2026-145705 "IIS2Bleed": the HTTP/2-3 Range header that triggers the http.sys over-read is
+# TLS-encrypted and never reaches IIS logs. The log-observable chain (Elastic/Equixly) is a request
+# for web.config via its 8.3 short name (staging 404, sc-win32-status 0) then a 206 partial-read to
+# the same client (sc-win32-status 998). The short-name config probe alone is high-confidence.
+SHORTNAME_CONFIG_RE = re.compile(r"~\d+\.(?:con(?:fig)?|asp|txt|xml|dll)\b", re.I)
 THREEDOT_RE = re.compile(r"/\.{3,}(?:/|%|\\|$)")
 COOKIELESS_SMUGGLE_RE = re.compile(
     r"/\((?:X|S|F|A|C|D)\([^)]*\)\)/(?::|\.{3}|[^ ?]*(?:\.\.\?|\\\.\.))", re.I)
@@ -35,6 +50,25 @@ BACKSLASH_TRAVERSAL_RE = re.compile(r"\.\.\?\\|\\\.\.\\")
 COOKIELESS_TOKEN_RE = re.compile(r"/\((?:X|S|F|A|C|D)\([^)]*\)\)/", re.I)
 
 SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+
+# Marker -> CVE attribution. NemesIIS (142748) request artifacts and the IIS2Bleed (145705)
+# over-read chain. CVE-2026-105519 (IIS path-equivalence RCE) is intentionally absent: per
+# detections/CVE-2026-105519-IOCs.md, Microsoft and the public write-ups have published NO
+# request-level markers, so this scanner claims none for it (patch is the control there).
+MARKER_CVE = {
+    "unicode_quote_breakout": "CVE-2026-142748",
+    "winsxs_aspnet_webadmin": "CVE-2026-142748",
+    "three_dot_traversal": "CVE-2026-142748",
+    "cookieless_smuggle": "CVE-2026-142748",
+    "backslash_traversal": "CVE-2026-142748",
+    "long_path_bypass": "CVE-2026-142748",
+    "iis2bleed_shortname_config": "CVE-2026-145705",
+    "iis2bleed_overread_chain": "CVE-2026-145705",
+}
+
+
+def cves_for(markers: list[str]) -> list[str]:
+    return sorted({MARKER_CVE[m] for m in markers if m in MARKER_CVE})
 
 
 def is_2xx(status: str) -> bool:
@@ -84,11 +118,19 @@ def classify(uri: str) -> tuple[list[str], str]:
     if longpath:
         markers.append("long_path_bypass")
 
+    # CVE-2026-145705 IIS2Bleed: 8.3 short-name probe of web.config & friends (high-confidence alone;
+    # pair with the 404->206 over-read correlation emitted by scan()).
+    shortname = bool(SHORTNAME_CONFIG_RE.search(both))
+    if shortname:
+        markers.append("iis2bleed_shortname_config")
+
     if not markers:
         severity = "info"
     elif breakout or "winsxs_aspnet_webadmin" in markers or (cookieless and threedot):
         severity = "critical"
     elif threedot or cookieless or backslash:
+        severity = "high"
+    elif shortname:
         severity = "high"
     else:
         severity = "medium"
@@ -129,6 +171,7 @@ class W3CParser:
             "c_ip": row.get("c-ip", row.get("c-ip(x-forwarded-for)", "")),
             "method": row.get("cs-method", ""),
             "status": row.get("sc-status", ""),
+            "win32": row.get("sc-win32-status", ""),
             "user_agent": row.get("cs(User-Agent)", ""),
             "uri": uri,
         }
@@ -143,6 +186,9 @@ def scan(paths: list[str]) -> int:
     for p in paths:
         files.extend(glob.glob(p)) if any(c in p for c in "*?[") else files.append(p)
     hits = 0
+    # CVE-2026-145705 over-read chain, tracked per client across ALL rows (a 206 line carries no
+    # URI marker of its own, so it must be seen outside the marker-hit path).
+    bleed: dict = defaultdict(lambda: {"short404": False, "read206": False, "uri": "", "date": "", "time": ""})
     for path in files:
         parser = W3CParser()
         stream = sys.stdin if path == "-" else open(path, encoding="utf-8", errors="replace")
@@ -151,6 +197,7 @@ def scan(paths: list[str]) -> int:
                 row = parser.parse(line)
                 if row is None:
                     continue
+                _track_bleed(bleed, row)
                 markers, severity = classify(row["uri"])
                 if not markers:
                     continue
@@ -166,6 +213,7 @@ def scan(paths: list[str]) -> int:
                     "user_agent": clip(row["user_agent"], 256),
                     "uri": clip(row["uri"]),
                     "markers": markers,
+                    "cves": cves_for(markers),
                     "severity": severity,
                     "status_2xx": is_2xx(row["status"]),
                 }
@@ -173,8 +221,45 @@ def scan(paths: list[str]) -> int:
         finally:
             if stream is not sys.stdin:
                 stream.close()
+    # Emit the IIS2Bleed over-read chain: a short-name web.config 404 and a 206 from one client.
+    for ip, b in bleed.items():
+        if b["short404"] and b["read206"]:
+            hits += 1
+            markers = ["iis2bleed_overread_chain"]
+            event = {
+                "source_file": "(correlation)",
+                "line": 0,
+                "date": b["date"],
+                "time": b["time"],
+                "c_ip": ip,
+                "method": "",
+                "status": "404+206",
+                "user_agent": "",
+                "uri": clip(b["uri"]),
+                "markers": markers,
+                "cves": cves_for(markers),
+                "severity": "critical",
+                "status_2xx": False,
+            }
+            print(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
     print(f"# scanned {len(files)} file(s), {hits} hit(s)", file=sys.stderr)
     return 0
+
+
+def _track_bleed(bleed: dict, row: dict) -> None:
+    """Update per-client IIS2Bleed state. Short-name web.config 404 (win32 0 if logged) then a
+    206 (win32 998 if logged) from the same client is the http.sys over-read chain."""
+    st = (row.get("status") or "").strip()
+    win32 = (row.get("win32") or "").strip()
+    ip = row.get("c_ip", "")
+    if st == "404" and SHORTNAME_CONFIG_RE.search(decode(row.get("uri", ""))) and win32 in ("", "0"):
+        b = bleed[ip]
+        b["short404"] = True
+        b["uri"] = row.get("uri", "")
+        b["date"] = row.get("date", "")
+        b["time"] = row.get("time", "")
+    elif st == "206" and win32 in ("", "998"):
+        bleed[ip]["read206"] = True
 
 
 def summarize(path: str) -> int:
@@ -191,6 +276,9 @@ def summarize(path: str) -> int:
     if s2xx:
         print(f"*** {len(s2xx)} hit(s) returned HTTP 2xx - raise triage priority. NOTE: 2xx does NOT confirm success (payload controls the status) and non-2xx does NOT clear a host ***")
     print("by severity: " + ", ".join(f"{k}={sev[k]}" for k in sorted(sev, key=SEVERITY_RANK.get, reverse=True)))
+    cve = Counter(c for e in events for c in e.get("cves", []))
+    if cve:
+        print("by CVE: " + ", ".join(f"{k}={cve[k]}" for k, _ in cve.most_common()))
     print("by marker:")
     for marker, n in markers.most_common():
         print(f"  {marker:26} {n}")
