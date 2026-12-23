@@ -1,0 +1,10 @@
+// CVE-2026-142748 "NemesIIS" - ASP.NET runtime codegen abused for RCE. The on-host execution
+//   signal is the IIS worker (w3wp.exe) spawning the VB.NET/C# compiler or a shell: the exploit
+//   drives App_Code codegen, so w3wp -> vbc.exe/csc.exe (+ cvtres.exe) is the compile step, and
+//   w3wp -> cmd/powershell is the payload.
+// Platform : Elastic Security (EQL). Data: process events (ECS process.*). ATT&CK: T1505.003, T1059.001.
+// Source   : ../CVE-2026-142748-IOCs.md (w3wp -> vbc.exe codegen, compile-cache assemblies).
+//            Companion to sigma-nemesiis-exploit.yml (convertible to EQL via sigma-cli; see
+//            ../../docs/CONVERTING.md), sentinel-nemesiis-process.kql and splunk-nemesiis-process.spl.
+process where process.parent.name == "w3wp.exe" and
+  process.name in ("vbc.exe", "csc.exe", "cvtres.exe", "cmd.exe", "powershell.exe", "pwsh.exe")

@@ -97,9 +97,15 @@ With CrowdSec, the [`crowdsecurity/vpatch-CVE-2026-142748`](https://app.crowdsec
 
 **SIEM / EDR**
 ```sh
-pip install sigma-cli
-sigma convert -t splunk -p sysmon detections/siem-edr/sigma-nemesiis-exploit.yml
+pip install sigma-cli pysigma-backend-splunk pysigma-backend-elasticsearch pysigma-pipeline-sysmon
+sigma convert -t splunk -p sysmon detections/siem-edr/sigma-nemesiis-exploit.yml   # SPL
+sigma convert -t eql    -p sysmon detections/siem-edr/sigma-iis2bleed.yml           # Elastic EQL
 ```
+The Sigma rules convert to **Splunk, KQL, Elastic EQL/ES|QL/Lucene, QRadar, …** — the full matrix
+is in [`docs/CONVERTING.md`](docs/CONVERTING.md). Native Elastic **EQL** rules ship too
+(`detections/siem-edr/*.eql`), including the multi-event `sequence` Sigma can't express — the
+IIS2Bleed **404→206** over-read (`eql-iis2bleed-overread.eql`) and the NemesIIS `w3wp→vbc.exe`
+codegen (`eql-nemesiis-w3wp-codegen.eql`).
 Or paste the KQL into Sentinel Advanced Hunting and the SPL into Splunk (set your table /
 index names). The `w3wp.exe` process rule is the one to turn into an alert first.
 
@@ -157,7 +163,9 @@ curl -s -o /dev/null -w '%{http_code}\n' -A 'Mozilla/5.0' "https://app.example.c
 ## Validation
 
 CI (`.github/workflows/validate.yml`): yamllint + YAML/Sigma checks, the scanner unit tests
-plus a self-contained scan smoke test, and dashboard parsing. Run locally:
+plus a self-contained scan smoke test, dashboard parsing, PowerShell lint, Suricata/ModSecurity
+load tests, and the `sigma-eql` job (parses every `.eql` with Elastic's `eql` library and
+converts each Sigma rule to Splunk + Elastic EQL). Run locally:
 ```sh
 python3 -I -m unittest discover -s tools/tests -v
 sudo suricata -T -c /etc/suricata/suricata.yaml -S detections/waf-ids/suricata-nemesiis.rules

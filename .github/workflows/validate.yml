@@ -174,3 +174,40 @@ jobs:
           sudo cp /etc/modsecurity/modsecurity.conf-recommended /etc/modsecurity/modsecurity.conf
           sudo cp detections/waf-ids/modsecurity-nemesiis.conf /etc/modsecurity/nemesiis-kit.conf
           sudo apache2ctl -t
+
+  sigma-eql:
+    name: EQL syntax and Sigma conversion
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install eql + sigma-cli
+        run: pip install eql sigma-cli pysigma-backend-splunk pysigma-backend-elasticsearch pysigma-pipeline-sysmon
+
+      - name: Every .eql rule parses (Elastic eql library)
+        run: |
+          python - <<'PY'
+          import eql, glob, sys
+          fail = False
+          for f in sorted(glob.glob("detections/**/*.eql", recursive=True)):
+              try:
+                  eql.parse_query(open(f).read())
+                  print(f"ok   {f}")
+              except Exception as exc:
+                  fail = True
+                  print(f"FAIL {f}: {str(exc).splitlines()[0]}")
+          sys.exit(1 if fail else 0)
+          PY
+
+      - name: Sigma rules convert with sigma-cli (Splunk + Elastic EQL)
+        run: |
+          set -euo pipefail
+          for r in detections/siem-edr/sigma-*.yml; do
+            echo "== $r =="
+            sigma convert -t splunk -p sysmon "$r" > /dev/null && echo "  splunk SPL ok"
+            sigma convert -t eql    -p sysmon "$r" > /dev/null && echo "  elastic EQL ok"
+          done

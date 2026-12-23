@@ -1,0 +1,13 @@
+// CVE-2026-145705 "IIS2Bleed" - http.sys multipart byte-range over-read, observable chain.
+// Platform : Elastic Security (EQL). Data: IIS / web access logs mapped to ECS
+//            (url.path, http.response.status_code, source.ip). ATT&CK: T1190, T1005.
+// Rationale: the triggering HTTP/2-3 Range header is TLS-encrypted and never reaches IIS
+//            logs; the log-observable chain (Elastic/Equixly) is a web.config request via its
+//            8.3 short name (staging 404) then a 206 partial-read to the same client. If your
+//            pipeline maps sc-win32-status, tighten the 404 with it == 0 and the 206 with
+//            it == 998 (ERROR_NOACCESS). Native EQL expresses the two-event sequence Sigma
+//            cannot; the single-event probe also lives in splunk-iis2bleed.spl / sentinel-iis2bleed.kql.
+// Source    : ../CVE-2026-145705-IOCs.md  (verify affected builds/KBs on MSRC).
+sequence by source.ip with maxspan=10m
+  [any where http.response.status_code == 404 and wildcard(url.path, "*~*.config", "*~*.con")]
+  [any where http.response.status_code == 206]
