@@ -109,6 +109,11 @@ codegen (`eql-nemesiis-w3wp-codegen.eql`).
 Or paste the KQL into Sentinel Advanced Hunting and the SPL into Splunk (set your table /
 index names). The `w3wp.exe` process rule is the one to turn into an alert first.
 
+**Enforcement (block vs detect).** Which rules are safe to drop inline (virtual-patch)
+vs detect-only, plus the SOAR response playbook, is in
+[`docs/enforcement.md`](docs/enforcement.md). Patch is the primary control; the
+signatures are a compensating virtual-patch.
+
 **Triage your logs**
 ```sh
 python3 -I tools/iis_log_scan.py scan "C:\inetpub\logs\LogFiles\W3SVC1\*.log" > hits.jsonl
