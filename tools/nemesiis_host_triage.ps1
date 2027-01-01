@@ -14,11 +14,16 @@
             retained only when ASP.NET debug="true"; on a default (debug="false") host it is
             removed after compile - so also:
          b) App_Web_*.dll / *.compiled assemblies written inside the window (these persist).
-      2. Recently written web shells in IIS site roots, applications AND virtual directories
-         (.aspx/.ashx/.asmx/.asax) that contain an execution primitive AND request input.
-      3. Historical ".NET" path-traversal errors in the Application event log
+      2. Recently written web shells in IIS site roots, applications AND virtual directories -
+         the standard handlers (.aspx/.ashx/.asmx/.asax) PLUS any custom extension that web.config
+         maps to an ASP.NET handler/buildProvider (e.g. a .q7x "page"), and including Hidden/System
+         files (-Force) - that contain an execution primitive AND request input.
+      3. ASP.NET start-up persistence: a preStartInitList.web preload list, and assemblies written
+         into an application's \bin in the window - both auto-load on every app-pool start, needing
+         no service, scheduled task or Run key.
+      4. Historical ".NET" path-traversal errors in the Application event log
          ("Cannot use a leading .. to exit above the top directory").
-      4. Past w3wp.exe -> vbc.exe (the VB compile = status-independent proof of a NemesIIS
+      5. Past w3wp.exe -> vbc.exe (the VB compile = status-independent proof of a NemesIIS
          compile) and w3wp.exe -> shell/LOLBin, from Sysmon (Id 1) and/or Security 4688.
 
     Requires elevation: without it the event logs are unreadable and the sweep would report a
@@ -103,7 +108,7 @@ foreach ($root in $tempRoots) {
 }
 
 # --- 2. Web-shell hunt across sites, applications and virtual directories ----------------
-Write-Host "[2/4] IIS site/app/vdir roots: recently-written web shells..." -ForegroundColor White
+Write-Host "[2/5] IIS site/app/vdir roots: recently-written web shells (standard + custom handlers)..." -ForegroundColor White
 if (-not $SiteRoots) {
     $SiteRoots = @()
     if (Get-Module -ListAvailable WebAdministration) {
@@ -117,19 +122,78 @@ if (-not $SiteRoots) {
     }
     if (-not $SiteRoots) { $SiteRoots = @("$env:SystemDrive\inetpub\wwwroot") }
 }
+# Standard ASP.NET handler extensions (benign by default). Anything ELSE that web.config maps
+# to an ASP.NET handler/buildProvider is attacker-registered script masquerading as data - the
+# NemesIIS custom-extension web-shell trick (e.g. a .q7x "page"). (Unit 42 / Field Effect.)
+$stdExt = @('.aspx', '.ashx', '.asmx', '.asax', '.ascx', '.axd', '.cshtml', '.vbhtml', '.svc')
 foreach ($rootPath in ($SiteRoots | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique)) {
     Add-Coverage "scanned web root $rootPath"
-    Get-ChildItem -Path $rootPath -Recurse -Include *.aspx, *.ashx, *.asmx, *.asax, *.aspx.cs, *.aspx.vb -File |
+    # (a) web.config handler/buildProvider mappings to NON-standard extensions.
+    $customExt = @()
+    Get-ChildItem -Path $rootPath -Recurse -Force -Include web.config -File -ErrorAction SilentlyContinue |
       Where-Object { $_.LastWriteTime -ge $since } | ForEach-Object {
-        $text = Get-Content -Raw -LiteralPath $_.FullName
+        $cfgPath = $_.FullName
+        try { [xml]$xml = Get-Content -Raw -LiteralPath $cfgPath -ErrorAction Stop } catch { return }
+        $handlers = @()
+        $handlers += $xml.SelectNodes('//*[local-name()="handlers"]/*[local-name()="add"]')
+        $handlers += $xml.SelectNodes('//*[local-name()="httpHandlers"]/*[local-name()="add"]')
+        foreach ($h in ($handlers | Where-Object { $_ })) {
+            $target = "$($h.type)$($h.scriptProcessor)$($h.modules)"
+            foreach ($mm in [regex]::Matches("$($h.path)", '\*?(\.[A-Za-z0-9]{1,8})\b')) {
+                $ext = $mm.Groups[1].Value.ToLower()
+                if ($ext -and ($stdExt -notcontains $ext) -and
+                    ($target -match '(?i)asp\.net|System\.Web|Script|\.dll|managed|isapi')) {
+                    $customExt += $ext
+                    Add-Finding 'suspicious_handler_mapping' 'high' "web.config maps custom extension '$ext' to an ASP.NET/script handler (target: $target) - NemesIIS operators register a custom page extension (e.g. .q7x) to hide a web shell; verify the handler and the files it serves" $cfgPath
+                }
+            }
+        }
+        foreach ($bp in ($xml.SelectNodes('//*[local-name()="buildProviders"]/*[local-name()="add"]') | Where-Object { $_ })) {
+            $ext = "$($bp.extension)".ToLower()
+            if ($ext -and ($stdExt -notcontains $ext)) {
+                $customExt += $ext
+                Add-Finding 'suspicious_build_provider' 'high' "web.config registers a buildProvider that COMPILES custom extension '$ext' (type $($bp.type)) - attacker-registered ASP.NET extension" $cfgPath
+            }
+        }
+    }
+    $customExt = $customExt | Select-Object -Unique
+    # (b) recently-written web shells: standard handlers PLUS any discovered custom extension,
+    #     INCLUDING Hidden/System files (-Force; a hidden .aspx would otherwise be skipped).
+    $scanPat = @('*.aspx', '*.ashx', '*.asmx', '*.asax', '*.aspx.cs', '*.aspx.vb') + ($customExt | ForEach-Object { "*$_" })
+    Get-ChildItem -Path $rootPath -Recurse -Force -Include $scanPat -File -ErrorAction SilentlyContinue |
+      Where-Object { $_.LastWriteTime -ge $since } | ForEach-Object {
+        $text = Get-Content -Raw -LiteralPath $_.FullName -ErrorAction SilentlyContinue
         if ($text -and $EXEC.IsMatch($text) -and $INPUT.IsMatch($text)) {
-            Add-Finding 'possible_webshell' 'high' "Recently written web file with an execution primitive AND request input (LastWrite $($_.LastWriteTime.ToString('yyyy-MM-dd')))" $_.FullName
+            $ext = $_.Extension.ToLower()
+            $tag = ''
+            if ($_.Attributes -band [System.IO.FileAttributes]::Hidden) { $tag += ' [HIDDEN]' }
+            if (($stdExt -notcontains $ext) -and ($ext -ne '.cs') -and ($ext -ne '.vb')) { $tag += ' [CUSTOM-EXT]' }
+            Add-Finding 'possible_webshell' 'high' "Recently written web file with an execution primitive AND request input (LastWrite $($_.LastWriteTime.ToString('yyyy-MM-dd')))$tag" $_.FullName
         }
     }
 }
 
-# --- 3. Historical .NET traversal errors ------------------------------------------------
-Write-Host "[3/4] Application event log: NemesIIS traversal errors..." -ForegroundColor White
+# --- 3. ASP.NET start-up persistence (preStartInitList + \bin assemblies) ----------------
+Write-Host "[3/5] ASP.NET start-up persistence: preStartInitList.web + recently-written \bin assemblies..." -ForegroundColor White
+foreach ($rootPath in ($SiteRoots | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique)) {
+    Add-Coverage "persistence scan $rootPath (preStartInitList + \bin assemblies)"
+    # preStartInitList.web: a preload list read at every app-pool start; assemblies named here
+    # load with NO service, scheduled task or Run key (NemesIIS persistence, per Unit 42 / Field Effect).
+    Get-ChildItem -Path $rootPath -Recurse -Force -Include preStartInitList.web -File -ErrorAction SilentlyContinue |
+      ForEach-Object {
+        Add-Finding 'prestartinit_persistence' 'high' "preStartInitList.web present (LastWrite $($_.LastWriteTime.ToString('yyyy-MM-dd'))) - lists assemblies auto-loaded on every app-pool start; review EVERY DLL it names" $_.FullName
+      }
+    # assemblies dropped into an application's \bin in the window - auto-loaded at app-pool start.
+    Get-ChildItem -Path $rootPath -Recurse -Force -Include *.dll -File -ErrorAction SilentlyContinue |
+      Where-Object { $_.LastWriteTime -ge $since -and $_.DirectoryName -match '(?i)\\bin(\\|$)' } | ForEach-Object {
+        $tag = ''
+        if ($_.Attributes -band [System.IO.FileAttributes]::Hidden) { $tag += ' [HIDDEN]' }
+        Add-Finding 'bin_assembly_in_window' 'medium' "Assembly written to an app \bin in the window (LastWrite $($_.LastWriteTime.ToString('yyyy-MM-dd')))$tag - auto-loads at app-pool start; benign deployments also write here, correlate with the exploit window" $_.FullName
+      }
+}
+
+# --- 4. Historical .NET traversal errors ------------------------------------------------
+Write-Host "[4/5] Application event log: NemesIIS traversal errors..." -ForegroundColor White
 try {
     $errs = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $since } -ErrorAction Stop |
             Where-Object { $_.Message -match 'Cannot use a leading \.\. to exit above the top directory' }
@@ -139,8 +203,8 @@ try {
     }
 } catch { Add-Coverage "Application log: NOT read ($($_.Exception.Message))" }
 
-# --- 4. Past w3wp -> vbc.exe (compile) and w3wp -> shell/LOLBin --------------------------
-Write-Host "[4/4] Process telemetry: w3wp.exe -> vbc.exe (compile) and -> shell/LOLBin..." -ForegroundColor White
+# --- 5. Past w3wp -> vbc.exe (compile) and w3wp -> shell/LOLBin --------------------------
+Write-Host "[5/5] Process telemetry: w3wp.exe -> vbc.exe (compile) and -> shell/LOLBin..." -ForegroundColor White
 $lolbin = 'cmd|powershell|pwsh|cscript|wscript|mshta|net|net1|whoami|hostname|ipconfig|certutil|bitsadmin|reg|schtasks|rundll32|curl|nltest|tasklist|netstat|route'
 # Sysmon process-create (Id 1)
 try {
