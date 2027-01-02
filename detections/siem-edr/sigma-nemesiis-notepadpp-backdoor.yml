@@ -1,0 +1,47 @@
+# nemesiis-detection-kit - Sigma for the NemesIIS Notepad++ DLL side-loading backdoor.
+# Convert with sigma-cli, e.g.:
+#   sigma convert -t splunk -p sysmon   detections/siem-edr/sigma-nemesiis-notepadpp-backdoor.yml
+#   sigma convert -t microsoft_xdr -p sysmon detections/siem-edr/sigma-nemesiis-notepadpp-backdoor.yml
+title: NemesIIS Notepad++ DLL Side-Loading Backdoor Execution
+id: 7d2e4b90-1c6a-4f83-9b05-2a6e8d4c1f70
+status: experimental
+description: |
+  Detects the Notepad++ DLL side-loading backdoor reported in NemesIIS
+  post-exploitation (Lupovis; relayed by Field Effect): a portable notepad++.exe
+  run from ProgramData / Windows\Temp / Users\Public (where a rogue plugin DLL is
+  dropped beside it), and/or launched via WMI (ParentImage WmiPrvSE.exe) - a path
+  the w3wp.exe child-process rules do not see. Behavioural and medium-high
+  confidence; a developer running portable Notepad++ from such a path is a
+  possible FP, so correlate with the rogue DLL and the npp_<n> task.
+references:
+  - https://github.com/BLuef0x27/nemesiis-detection-kit
+  - https://lupovis.io/
+author: nemesiis-detection-kit contributors
+date: 2027-01-02
+tags:
+  - attack.execution
+  - attack.t1574.002
+  - attack.persistence
+  - attack.t1053.005
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  image:
+    Image|endswith: '\notepad++.exe'
+  unusual_path:
+    Image|contains:
+      - '\ProgramData\'
+      - '\Windows\Temp\'
+      - '\Users\Public\'
+  wmi_launched:
+    ParentImage|endswith: '\WmiPrvSE.exe'
+  condition: image and (unusual_path or wmi_launched)
+fields:
+  - Image
+  - ParentImage
+  - CommandLine
+falsepositives:
+  - A developer running portable Notepad++ from one of these paths (correlate with
+    a rogue plugin DLL beside the exe and with an npp_<number> scheduled task).
+level: high

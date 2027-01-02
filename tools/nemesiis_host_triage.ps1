@@ -18,13 +18,17 @@
          the standard handlers (.aspx/.ashx/.asmx/.asax) PLUS any custom extension that web.config
          maps to an ASP.NET handler/buildProvider (e.g. a .q7x "page"), and including Hidden/System
          files (-Force) - that contain an execution primitive AND request input.
-      3. ASP.NET start-up persistence: a preStartInitList.web preload list, and assemblies written
-         into an application's \bin in the window - both auto-load on every app-pool start, needing
-         no service, scheduled task or Run key.
+      3. ASP.NET start-up persistence: a preStartInitList.web preload list in the TEMPORARY
+         ASP.NET FILES tree (where the loader drops it), recently written (presence alone is
+         normal - ASP.NET writes it for ordinary sites); plus assemblies written into an app's
+         \bin in the window. Both auto-load at app-pool start, needing no service/task/Run key.
       4. Historical ".NET" path-traversal errors in the Application event log
          ("Cannot use a leading .. to exit above the top directory").
       5. Past w3wp.exe -> vbc.exe (the VB compile = status-independent proof of a NemesIIS
          compile) and w3wp.exe -> shell/LOLBin, from Sysmon (Id 1) and/or Security 4688.
+      6. Known post-exploitation IOCs: the Notepad++ DLL side-loading backdoor (notepad++.exe
+         from ProgramData/Temp or launched via WmiPrvSE.exe; npp_<number> tasks), and the
+         hidden local admin nmsadm / SpecialAccounts-hidden accounts.
 
     Requires elevation: without it the event logs are unreadable and the sweep would report a
     false "nothing found". It makes NO changes - it only reads. Findings are heuristic leads
@@ -79,7 +83,7 @@ Write-Host "NemesIIS (CVE-2026-142748) host triage - READ ONLY (elevated)" -Fore
 Write-Host "Host: $env:COMPUTERNAME   Window: since $($since.ToString('yyyy-MM-dd'))   ($Days days)`n"
 
 # --- 1. ASP.NET compilation cache -------------------------------------------------------
-Write-Host "[1/4] ASP.NET Temporary Files: injected source (debug=true) + compiled assemblies..." -ForegroundColor White
+Write-Host "[1/6] ASP.NET Temporary Files: injected source (debug=true) + compiled assemblies..." -ForegroundColor White
 $tempRoots = @(
     "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files",
     "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\Temporary ASP.NET Files",
@@ -108,7 +112,7 @@ foreach ($root in $tempRoots) {
 }
 
 # --- 2. Web-shell hunt across sites, applications and virtual directories ----------------
-Write-Host "[2/5] IIS site/app/vdir roots: recently-written web shells (standard + custom handlers)..." -ForegroundColor White
+Write-Host "[2/6] IIS site/app/vdir roots: recently-written web shells (standard + custom handlers)..." -ForegroundColor White
 if (-not $SiteRoots) {
     $SiteRoots = @()
     if (Get-Module -ListAvailable WebAdministration) {
@@ -174,16 +178,24 @@ foreach ($rootPath in ($SiteRoots | Where-Object { $_ -and (Test-Path $_) } | Se
 }
 
 # --- 3. ASP.NET start-up persistence (preStartInitList + \bin assemblies) ----------------
-Write-Host "[3/5] ASP.NET start-up persistence: preStartInitList.web + recently-written \bin assemblies..." -ForegroundColor White
-foreach ($rootPath in ($SiteRoots | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique)) {
-    Add-Coverage "persistence scan $rootPath (preStartInitList + \bin assemblies)"
-    # preStartInitList.web: a preload list read at every app-pool start; assemblies named here
-    # load with NO service, scheduled task or Run key (NemesIIS persistence, per Unit 42 / Field Effect).
-    Get-ChildItem -Path $rootPath -Recurse -Force -Include preStartInitList.web -File -ErrorAction SilentlyContinue |
-      ForEach-Object {
-        Add-Finding 'prestartinit_persistence' 'high' "preStartInitList.web present (LastWrite $($_.LastWriteTime.ToString('yyyy-MM-dd'))) - lists assemblies auto-loaded on every app-pool start; review EVERY DLL it names" $_.FullName
+Write-Host "[3/6] ASP.NET start-up persistence: preStartInitList.web (Temporary ASP.NET Files) + recently-written \bin assemblies..." -ForegroundColor White
+# preStartInitList.web is written into the Temporary ASP.NET Files tree (Unit 42 / Field
+# Effect), NOT the site root. ASP.NET writes it for ordinary sites too, so PRESENCE alone is
+# not notable - only a RECENTLY-written one is a lead; surface the assemblies it names so the
+# analyst can spot a rogue DLL among them.
+foreach ($root in ($tempRoots | Select-Object -Unique)) {
+    Add-Coverage "persistence scan $root (preStartInitList.web)"
+    Get-ChildItem -Path $root -Recurse -Force -Include preStartInitList.web -File -ErrorAction SilentlyContinue |
+      Where-Object { $_.LastWriteTime -ge $since } | ForEach-Object {
+        $named = ((Get-Content -LiteralPath $_.FullName -ErrorAction SilentlyContinue) -join ' ').Trim()
+        if ($named.Length -gt 300) { $named = $named.Substring(0, 300) + ' ...' }
+        Add-Finding 'prestartinit_persistence' 'medium' "preStartInitList.web WRITTEN IN WINDOW ($($_.LastWriteTime.ToString('yyyy-MM-dd'))) - assemblies preloaded at app-pool start; review each named assembly for a rogue DLL: $named" $_.FullName
       }
-    # assemblies dropped into an application's \bin in the window - auto-loaded at app-pool start.
+}
+if (-not $tempRoots) { Add-Coverage "preStartInitList.web: no Temporary ASP.NET Files dirs present" }
+# assemblies dropped into an application's \bin in the window - auto-loaded at app-pool start.
+foreach ($rootPath in ($SiteRoots | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique)) {
+    Add-Coverage "persistence scan $rootPath (\bin assemblies)"
     Get-ChildItem -Path $rootPath -Recurse -Force -Include *.dll -File -ErrorAction SilentlyContinue |
       Where-Object { $_.LastWriteTime -ge $since -and $_.DirectoryName -match '(?i)\\bin(\\|$)' } | ForEach-Object {
         $tag = ''
@@ -193,7 +205,7 @@ foreach ($rootPath in ($SiteRoots | Where-Object { $_ -and (Test-Path $_) } | Se
 }
 
 # --- 4. Historical .NET traversal errors ------------------------------------------------
-Write-Host "[4/5] Application event log: NemesIIS traversal errors..." -ForegroundColor White
+Write-Host "[4/6] Application event log: NemesIIS traversal errors..." -ForegroundColor White
 try {
     $errs = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $since } -ErrorAction Stop |
             Where-Object { $_.Message -match 'Cannot use a leading \.\. to exit above the top directory' }
@@ -204,7 +216,7 @@ try {
 } catch { Add-Coverage "Application log: NOT read ($($_.Exception.Message))" }
 
 # --- 5. Past w3wp -> vbc.exe (compile) and w3wp -> shell/LOLBin --------------------------
-Write-Host "[5/5] Process telemetry: w3wp.exe -> vbc.exe (compile) and -> shell/LOLBin..." -ForegroundColor White
+Write-Host "[5/6] Process telemetry: w3wp.exe -> vbc.exe (compile) and -> shell/LOLBin..." -ForegroundColor White
 $lolbin = 'cmd|powershell|pwsh|cscript|wscript|mshta|net|net1|whoami|hostname|ipconfig|certutil|bitsadmin|reg|schtasks|rundll32|curl|nltest|tasklist|netstat|route'
 # Sysmon process-create (Id 1)
 try {
@@ -228,6 +240,43 @@ try {
     $secSh = $sec | Where-Object { $_.Message -match "(?im)New Process Name:.*\\($lolbin)\.exe" }
     if ($secSh) { Add-Finding 'w3wp_child_process' 'critical' "$(@($secSh).Count) w3wp.exe -> shell/LOLBin in Security 4688" 'EventLog:Security' }
 } catch { Add-Coverage "Security 4688: NOT read (needs process-creation auditing; $($_.Exception.Message))" }
+
+# --- 6. Known NemesIIS post-exploitation IOCs -------------------------------------------
+# Notepad++ DLL side-loading backdoor (Lupovis, relayed by Field Effect), hidden operator
+# account, and the npp_<n> persistence tasks. The Notepad++ loader is launched via WMI
+# (parent WmiPrvSE.exe), so the w3wp->child rules above do not see it.
+Write-Host "[6/6] Known post-ex IOCs: notepad++ side-load / npp_ tasks / hidden admin nmsadm..." -ForegroundColor White
+try {
+    $npp = @(Get-CimInstance Win32_Process -Filter "Name='notepad++.exe'" -ErrorAction Stop)
+    foreach ($p in $npp) {
+        $path = "$($p.ExecutablePath)"
+        $parent = "$((Get-CimInstance Win32_Process -Filter "ProcessId=$($p.ParentProcessId)" -ErrorAction SilentlyContinue).Name)"
+        if ($parent -eq 'WmiPrvSE.exe' -or $path -match '(?i)\\ProgramData\\|\\Windows\\Temp\\|\\Users\\Public\\') {
+            Add-Finding 'notepad_sideload' 'high' "notepad++.exe at '$path' (parent '$parent') matches the NemesIIS Notepad++ DLL side-loading backdoor - look for a rogue plugin DLL beside it; known C2 openclowrestui[.]com" "PID:$($p.ProcessId)"
+        }
+    }
+    Add-Coverage "running notepad++.exe: checked ($(@($npp).Count))"
+} catch { Add-Coverage "notepad++ check: NOT run ($($_.Exception.Message))" }
+try {
+    $npptasks = @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskName -match '(?i)^npp_\d+m?$' })
+    foreach ($t in $npptasks) {
+        Add-Finding 'npp_persistence_task' 'high' "scheduled task '$($t.TaskName)' matches the Notepad++ backdoor persistence pattern (npp_<number>, sometimes SYSTEM and self-deleting)" "Task:$($t.TaskName)"
+    }
+    Add-Coverage "scheduled tasks: checked for npp_<n> pattern ($(@($npptasks).Count) matched)"
+} catch { Add-Coverage "scheduled-task check: NOT run ($($_.Exception.Message))" }
+try {
+    $nms = Get-LocalUser -Name 'nmsadm' -ErrorAction SilentlyContinue
+    if ($nms) { Add-Finding 'hidden_admin_account' 'high' "local account 'nmsadm' present (Enabled=$($nms.Enabled)) - NemesIIS operator account; check Administrators membership and whether it is hidden from the logon screen" 'LocalUser:nmsadm' }
+    Add-Coverage "local account nmsadm: checked"
+} catch { Add-Coverage "nmsadm check: NOT run (Get-LocalUser unavailable on this OS?; $($_.Exception.Message))" }
+$ulKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
+if (Test-Path $ulKey) {
+    (Get-ItemProperty -Path $ulKey).PSObject.Properties |
+      Where-Object { $_.Name -notmatch '^PS' -and $_.Value -eq 0 } | ForEach-Object {
+        Add-Finding 'hidden_account_reg' 'medium' "account '$($_.Name)' hidden from the logon screen via SpecialAccounts\UserList=0 (operator trick to conceal a backdoor account)" $ulKey
+      }
+    Add-Coverage "SpecialAccounts\UserList: checked for hidden accounts"
+}
 
 # --- Report -----------------------------------------------------------------------------
 Write-Host "`n==================== RESULTS ====================" -ForegroundColor Cyan
